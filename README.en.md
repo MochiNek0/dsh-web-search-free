@@ -102,7 +102,7 @@ Since 0.2.2-rc.2, the sidebar's **More** menu lists unpinned panels and can pin 
 
 There are two closer ways in, both opening the same form:
 
-- **The "Web Search Free" icon in the sidebar** (≥ 0.2.2-rc.2): the whole form as a page. Hover the row and press the pin to unpin it; pin it again from the **More** menu whenever you want it back.
+- **The "Web Search Free" icon in the sidebar** (≥ 0.2.2-rc.2): the whole form as a page. Hover the row and press the pin to unpin it (for the current run only; it comes back when dsh restarts). To hide it for good, turn off "Show the entry in the sidebar" at the top of the form (below the web_fetch switch) and Save (the `showSidebarPanel: false` config field, stored in the profile's `cordis.patch.yml`); the entry then moves into Settings.
 - **The globe icon in the session header**: opens a "Quick setup" dialog; a dot marks it while no engine is configured. To hide it, turn off "Show the shortcut in the session header" at the bottom of Advanced (this browser only).
 
 1. **Click an engine row** and paste keys (one per line); "Get an API key ↗" links to the signup page.

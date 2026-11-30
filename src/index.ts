@@ -74,6 +74,13 @@ export interface Config {
   keylessJinaFetch?: boolean
   /** Minutes an identical search or fetch is answered from memory; 0 turns caching off. */
   cacheMinutes?: number
+  /**
+   * Whether the client half puts a "Web Search Free" row in dsh's sidebar.
+   * Off, the form moves into Settings. A Config field rather than a browser
+   * preference so it lives in the profile's cordis.patch.yml and survives
+   * restarts — dsh's own pin control only unpins for the current run (#16).
+   */
+  showSidebarPanel?: boolean
 }
 
 /**
@@ -167,6 +174,8 @@ const configFields = () => ({
     .description('所有带 Key 的抓取都失败时，用不带 Key 的 Jina Reader 兜底（有速率限制）；Jina 也失败时仍会尝试 dsh 本地抓取。'),
   cacheMinutes: Schema.natural().max(60).default(10)
     .description('相同的搜索或抓取在这么多分钟内直接返回缓存，不再消耗额度。0 为关闭。缓存只在内存里，重启即清空。'),
+  showSidebarPanel: Schema.boolean().default(true)
+    .description('是否在 dsh 左侧栏显示「免费网页搜索」入口。关闭后入口移到「设置」里；保存在 profile 的 cordis.patch.yml，重启后保留。'),
 })
 
 /**

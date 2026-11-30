@@ -301,7 +301,14 @@ const ADVANCED: AdvancedField[] = [
   },
   { field: "keylessJinaFetch", kind: "toggle", def: true },
   { field: "cacheMinutes", kind: "number", min: 0, max: 60, step: 5, def: 10 },
+  // Saved, drafted and committed like the fields above, but drawn at the top
+  // of the form next to the web_fetch switch rather than inside the collapsed
+  // Advanced group, where it would be hard to find (#16).
+  { field: "showSidebarPanel", kind: "toggle", def: true },
 ];
+
+/** The {@link ADVANCED} field the form draws on its own, outside Advanced. */
+const SIDEBAR_FIELD = "showSidebarPanel";
 
 /**
  * One-click starting points for the advanced fields. A preset only fills the
@@ -332,7 +339,14 @@ const PRESETS: { id: string; patch: Record<string, unknown> }[] = [
   { id: "chinese", patch: { region: "CN", language: "zh-CN" } },
   {
     id: "reset",
-    patch: Object.fromEntries(ADVANCED.map((spec) => [spec.field, spec.def])),
+    // Not the sidebar switch: it is not an Advanced field on screen, so the
+    // Advanced reset must not quietly flip it.
+    patch: Object.fromEntries(
+      ADVANCED.filter((spec) => spec.field !== SIDEBAR_FIELD).map((spec) => [
+        spec.field,
+        spec.def,
+      ]),
+    ),
   },
 ];
 
@@ -528,6 +542,9 @@ const zh = {
   "adv.keylessJinaFetch": "无 Key 抓取兜底",
   "adv.keylessJinaFetch.hint":
     "带 Key 的抓取都失败时，改用不带 Key 的 Jina Reader（有速率限制，URL 会发给 Jina）；Jina 也失败时仍会尝试 dsh 本地抓取。",
+  "adv.showSidebarPanel": "在左侧栏显示入口",
+  "adv.showSidebarPanel.hint":
+    "关闭后入口移到「设置」里，「插件」页仍可打开同一张表单。保存到 profile 的 cordis.patch.yml，重启后保留。",
   "entry.title": "免费网页搜索 · 快速配置",
   "entry.tooltip": "免费网页搜索：{summary}",
   "entry.close": "关闭",
@@ -702,6 +719,9 @@ const en: Record<keyof typeof zh, string> = {
   "adv.keylessJinaFetch": "Keyless fetch fallback",
   "adv.keylessJinaFetch.hint":
     "When every keyed fetch fails, use Jina Reader without a key (rate-limited; the URL is sent to Jina). If Jina fails too, dsh's local fetcher is still tried.",
+  "adv.showSidebarPanel": "Show the entry in the sidebar",
+  "adv.showSidebarPanel.hint":
+    "When off, the entry moves into Settings and the Plugins page still opens the same form. Saved to the profile's cordis.patch.yml, so it survives restarts.",
   "entry.title": "Web Search Free · Quick setup",
   "entry.tooltip": "Web Search Free: {summary}",
   "entry.close": "Close",
@@ -938,18 +958,18 @@ try {
 }
 
 /**
- * Whether the header shortcut is shown. A per-browser view preference, not
- * plugin configuration: it lives in localStorage so toggling it needs no Save,
- * no Host schema field, and cannot fail on a read-only settings connection.
- * `available` says a shortcut seat exists on this dsh at all — the toggle is
- * hidden where there is nothing for it to hide.
+ * A per-browser view preference: whether one of this plugin's entries is
+ * shown. Not plugin configuration: it lives in localStorage so toggling it
+ * needs no Save, no Host schema field, and cannot fail on a read-only settings
+ * connection. `available` says the entry's seat exists on this dsh at all —
+ * the toggle is hidden where there is nothing for it to hide.
+ * @param key - the localStorage key; "0" means hidden, anything else shown.
  */
-const ENTRY_PREF_KEY = "web-search-free:quick-entry";
-const entryPref = (() => {
+function viewPref(key: string) {
   const listeners = new Set<() => void>();
   let visible = true;
   try {
-    visible = window.localStorage.getItem(ENTRY_PREF_KEY) !== "0";
+    visible = window.localStorage.getItem(key) !== "0";
   } catch {
     // Storage withheld (private mode, embedded webview): keep the default.
   }
@@ -968,7 +988,7 @@ const entryPref = (() => {
     getSnapshot: () => snapshot,
     setVisible: (next: boolean) => {
       try {
-        window.localStorage.setItem(ENTRY_PREF_KEY, next ? "1" : "0");
+        window.localStorage.setItem(key, next ? "1" : "0");
       } catch {
         // Not persisted; the choice still holds until the page reloads.
       }
@@ -978,7 +998,10 @@ const entryPref = (() => {
       if (snapshot.available !== next) update({ available: next });
     },
   };
-})();
+}
+
+/** Whether the session-header shortcut is shown. */
+const entryPref = viewPref("web-search-free:quick-entry");
 
 /**
  * Seats for the quick-entry shortcut, most preferred first; the same
@@ -1021,43 +1044,58 @@ function mountEntries(ctx: any, scope: any) {
   // as a defensive fallback for compositions without the panel seat.
   const PANEL_SLOTS = ["main", "sidebar.panellist", "sidebar.panellist.actions"];
   const declared = new Set<string>();
-  let panelDispose: (() => void) | undefined;
+  let pageDispose: (() => void) | undefined;
+  let rowDispose: (() => void) | undefined;
   let sectionDispose: (() => void) | undefined;
   // The Settings section is a defensive fallback for compositions without the
-  // panel seat. The shell draws its navigation row from `label`.
+  // panel seat, and the home of the form when the user hid the sidebar row.
+  // The shell draws its navigation row from `label`.
   const registerSection = () =>
     ctx.slots.register(
       { name: "settings.section", id: NAMESPACE, order: 40, label, inject },
       SettingsSection,
     );
   const sync = () => {
-    // The panel seat wins whenever this dsh declares all of it; the section is
-    // mounted otherwise, and unmounted again the moment the panel appears.
-    if (PANEL_SLOTS.every((slot) => declared.has(slot))) {
+    const seat = PANEL_SLOTS.every((slot) => declared.has(slot));
+    // The page stays registered while the seat exists even with the row
+    // hidden: hiding the row from inside the page must not blank the view.
+    if (seat && pageDispose === undefined) {
+      pageDispose = ctx.slots.register(
+        { name: "main", key: PANEL_ID, inject },
+        PanelPage,
+      );
+    } else if (!seat && pageDispose !== undefined) {
+      pageDispose();
+      pageDispose = undefined;
+    }
+    const config = scope.getSnapshot();
+    // Until the settings arrive the choice is unknown: mount neither the row
+    // nor the section rather than flash one and swap it for the other.
+    if (config.status === "loading") return;
+    const showRow = seat && config.value?.showSidebarPanel !== false;
+    if (showRow && rowDispose === undefined) {
+      rowDispose = ctx.slots.register(
+        { name: "sidebar.panellist", id: PANEL_ID, order: 20, label },
+        PanelIcon,
+      );
+    } else if (!showRow && rowDispose !== undefined) {
+      rowDispose();
+      rowDispose = undefined;
+    }
+    // The section is mounted whenever there is no sidebar row, and unmounted
+    // again the moment the row appears.
+    if (showRow) {
       if (sectionDispose !== undefined) {
         sectionDispose();
         sectionDispose = undefined;
       }
-      if (panelDispose !== undefined) return;
-      const disposers = [
-        ctx.slots.register({ name: "main", key: PANEL_ID, inject }, PanelPage),
-        ctx.slots.register(
-          { name: "sidebar.panellist", id: PANEL_ID, order: 20, label },
-          PanelIcon,
-        ),
-      ];
-      panelDispose = () => {
-        for (const dispose of disposers) dispose();
-      };
       return;
-    }
-    if (panelDispose !== undefined) {
-      panelDispose();
-      panelDispose = undefined;
     }
     if (sectionDispose !== undefined || !declared.has("settings.section")) return;
     sectionDispose = registerSection();
   };
+  // `showSidebarPanel` is a saved Config field; follow it as it changes.
+  ctx.effect(() => scope.subscribe(sync));
   for (const slot of PANEL_SLOTS) {
     ctx.slots.inject(slot, () => {
       declared.add(slot);
@@ -1553,6 +1591,66 @@ function WebSearchFreeCard({
   );
   const lang = useLang(locale);
   const t = React.useMemo(() => translate(lang), [lang]);
+  /**
+   * One per-browser view-preference switch; nothing where its seat is absent.
+   */
+  const viewPrefRow = (
+    key: string,
+    state: { visible: boolean; available: boolean },
+    store: { setVisible: (next: boolean) => void },
+    labelKey: keyof typeof zh,
+    hintKey: keyof typeof zh,
+  ) =>
+    !state.available
+      ? null
+      : React.createElement(
+        "div",
+        {
+          key,
+          style: {
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          },
+        },
+        React.createElement(
+          "div",
+          {
+            style: {
+              display: "flex",
+              alignItems: "center",
+              gap: 16,
+              fontSize: 13,
+            },
+          },
+          React.createElement(
+            "span",
+            {
+              style: {
+                flex: 1,
+                minWidth: 0,
+                color: "var(--dsw-alias-label-primary)",
+                fontWeight: 500,
+              },
+            },
+            t(labelKey),
+          ),
+          toggleSwitch(state.visible, false, () =>
+            store.setVisible(!state.visible),
+          ),
+        ),
+        React.createElement(
+          "div",
+          {
+            style: {
+              fontSize: 11,
+              lineHeight: 1.6,
+              color: "var(--dsw-alias-label-tertiary)",
+            },
+          },
+          t(hintKey),
+        ),
+        );
   const [open, setOpen] = React.useState(false);
   const [expandedRows, setExpandedRows] = React.useState<
     Record<string, boolean>
@@ -2065,6 +2163,64 @@ function WebSearchFreeCard({
         ),
         toggleSwitch(enableFetch, disabled, () =>
           setEnableFetchDraft(!enableFetch),
+        ),
+      ),
+    );
+    // Sidebar entry on/off, styled like the web_fetch switch above so it is
+    // found without opening Advanced. Saved with the rest of the form.
+    const sidebarSpec = ADVANCED.find((spec) => spec.field === SIDEBAR_FIELD)!;
+    const showSidebar = advancedValue(sidebarSpec) !== false;
+    children.push(
+      React.createElement(
+        "div",
+        {
+          key: "sidebar",
+          style: {
+            display: "flex",
+            alignItems: "center",
+            gap: 16,
+            fontSize: 13,
+            borderRadius: 10,
+            padding: "12px 14px",
+            border: "1px solid var(--dsw-alias-border-l2)",
+            background: "var(--dsw-alias-bg-layer-3)",
+          },
+        },
+        React.createElement(
+          "div",
+          {
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              flex: 1,
+              minWidth: 0,
+            },
+          },
+          React.createElement(
+            "span",
+            {
+              style: {
+                color: "var(--dsw-alias-label-primary)",
+                fontWeight: 500,
+              },
+            },
+            t("adv.showSidebarPanel"),
+          ),
+          React.createElement(
+            "span",
+            {
+              style: {
+                fontSize: 11,
+                lineHeight: 1.5,
+                color: "var(--dsw-alias-label-tertiary)",
+              },
+            },
+            t("adv.showSidebarPanel.hint"),
+          ),
+        ),
+        toggleSwitch(showSidebar, disabled, () =>
+          setAdvDrafts({ ...advDrafts, [SIDEBAR_FIELD]: !showSidebar }),
         ),
       ),
     );
@@ -2650,7 +2806,9 @@ function WebSearchFreeCard({
     // The engine count only matters to the two parallel strategies.
     const strategy = advancedValue(ADVANCED[0]);
     const advancedRows = ADVANCED.filter(
-      (spec) => spec.field !== "parallelEngines" || strategy !== "fallback",
+      (spec) =>
+        spec.field !== SIDEBAR_FIELD &&
+        (spec.field !== "parallelEngines" || strategy !== "fallback"),
     );
     children.push(
       React.createElement(
@@ -2769,56 +2927,13 @@ function WebSearchFreeCard({
               ...advancedRows.map(advancedRow),
               // Not a stored setting and not part of Save: a view preference
               // of this browser, applied the moment it is flipped.
-              shortcut.available
-                ? React.createElement(
-                    "div",
-                    {
-                      key: "shortcut",
-                      style: {
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 6,
-                      },
-                    },
-                    React.createElement(
-                      "div",
-                      {
-                        style: {
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 16,
-                          fontSize: 13,
-                        },
-                      },
-                      React.createElement(
-                        "span",
-                        {
-                          style: {
-                            flex: 1,
-                            minWidth: 0,
-                            color: "var(--dsw-alias-label-primary)",
-                            fontWeight: 500,
-                          },
-                        },
-                        t("entry.pref"),
-                      ),
-                      toggleSwitch(shortcut.visible, false, () =>
-                        entryPref.setVisible(!shortcut.visible),
-                      ),
-                    ),
-                    React.createElement(
-                      "div",
-                      {
-                        style: {
-                          fontSize: 11,
-                          lineHeight: 1.6,
-                          color: "var(--dsw-alias-label-tertiary)",
-                        },
-                      },
-                      t("entry.pref.hint"),
-                    ),
-                  )
-                : null,
+              viewPrefRow(
+                "shortcut",
+                shortcut,
+                entryPref,
+                "entry.pref",
+                "entry.pref.hint",
+              ),
             )
           : null,
       ),

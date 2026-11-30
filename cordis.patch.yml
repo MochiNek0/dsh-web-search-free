@@ -15,6 +15,17 @@
     - id: web-search-free
       name: 'dsh-web-search-free'
 
+# No `config:` on the insert above, on purpose: defaults come from the Config
+# schema in src/index.ts, and the settings form saves the user's values into
+# the PROFILE's cordis.patch.yml. A default written here could shadow them.
+# To set a field by hand, add it to the profile's own patch, e.g. to drop the
+# sidebar entry (the form then moves into Settings; survives restarts, #16):
+#
+#   - id: web-search-free
+#     config:
+#       showSidebarPanel: false
+#       # ...keep the other fields already stored here, e.g. API keys
+
 # Repoint the web capability seam at this plugin's provider. dsh-base pins
 # `searchProvider: deepseek-official`; a non-insert patch with a matching id
 # overrides that entry's config wholesale, so both capabilities resolve here.
