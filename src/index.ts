@@ -5,6 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { availableProviders } from './providers/index.js'
 import { ProviderError } from './providers/fields.js'
+import { parallelProvider } from './providers/parallel.js'
 import { WebSearchProvider as MyProvider, SearchOptions, SearchResult } from './types.js'
 import { FRESHNESS_MS, finalizeSearch } from './postprocess.js'
 import { matchesDomain, mergeResults, parseDomains } from './results.js'
@@ -72,6 +73,8 @@ export interface Config {
   tavilySearchDepth?: 'basic' | 'advanced'
   /** Fall back to Jina Reader without a key (rate-limited) when every keyed fetch fails. */
   keylessJinaFetch?: boolean
+  /** Try Parallel without credentials when no configured search returns usable results. */
+  keylessParallelSearch?: boolean
   /** Minutes an identical search or fetch is answered from memory; 0 turns caching off. */
   cacheMinutes?: number
   /**
@@ -172,6 +175,8 @@ const configFields = () => ({
     .description('Tavily 搜索深度：advanced 结果更相关，但每次消耗 2 credits。'),
   keylessJinaFetch: Schema.boolean().default(true)
     .description('所有带 Key 的抓取都失败时，用不带 Key 的 Jina Reader 兜底（有速率限制）；Jina 也失败时仍会尝试 dsh 本地抓取。'),
+  keylessParallelSearch: Schema.boolean().default(false)
+    .description('开启后，已配置的引擎都没有可用搜索结果时，将查询发给 Parallel 免 Key 搜索（有速率限制）。'),
   cacheMinutes: Schema.natural().max(60).default(10)
     .description('相同的搜索或抓取在这么多分钟内直接返回缓存，不再消耗额度。0 为关闭。缓存只在内存里，重启即清空。'),
   showSidebarPanel: Schema.boolean().default(true)
@@ -406,6 +411,7 @@ const QUOTA_MESSAGE = /quota|credits?\b|run out of|insufficient|balance|exceeded
  * would cost every other URL.
  */
 function cooldownFor(err: unknown, kind: 'search' | 'fetch'): number | undefined {
+  if (err instanceof ProviderError && err.retryAfterMs !== undefined) return err.retryAfterMs
   const status = err instanceof ProviderError ? err.status : undefined
   if (status === 401 || (status === 403 && kind === 'search')) return COOLDOWN_MS.auth
   if (status === 402) return COOLDOWN_MS.quota
@@ -600,6 +606,8 @@ export function apply(ctx: Context, config: RawConfig) {
 
   /** One (engine, key) pair to try. An empty `key` is a keyless call. */
   type Attempt = { provider: MyProvider; key: string }
+  const parallelSearchAttempt: Attempt = { provider: parallelProvider, key: '' }
+  const parallelSearchBenchKey = `${parallelProvider.name}:`
 
   /**
    * Every configured (engine, key) pair for `kind`, in call order, with keys
@@ -645,18 +653,28 @@ export function apply(ctx: Context, config: RawConfig) {
   ): Promise<T> {
     if (signal?.aborted) throw signal.reason ?? new Error(`web ${kind} aborted`)
     const scoped = attemptSignal(signal, ATTEMPT_TIMEOUT_MS[kind], `${provider.name} ${kind}`)
+    const benchKey = `${provider.name}:${key}`
     const who = `Provider ${provider.name} (${key ? `key ${maskKey(key)}` : 'keyless'})`
     const started = Date.now()
     try {
       const result = await attempt(provider, key, scoped.signal)
-      benchedUntil.delete(`${provider.name}:${key}`)
+      // A successful Parallel search may have started before a simultaneous
+      // request set a cooldown. Leave that cooldown in place.
+      if (provider !== parallelProvider || (benchedUntil.get(benchKey) ?? 0) <= started) {
+        benchedUntil.delete(benchKey)
+      }
       usage.record(provider.name, key, kind, Date.now() - started)
       return result
     } catch (err: any) {
       if (signal?.aborted) throw err
       usage.record(provider.name, key, kind, Date.now() - started, String(err?.message))
       const cooldown = cooldownFor(err, kind)
-      if (cooldown !== undefined) benchedUntil.set(`${provider.name}:${key}`, Date.now() + cooldown)
+      if (cooldown !== undefined) {
+        const until = Date.now() + cooldown
+        benchedUntil.set(benchKey, provider === parallelProvider
+          ? Math.max(benchedUntil.get(benchKey) ?? 0, until)
+          : until)
+      }
       const benchNote = cooldown !== undefined ? ` Benched for ${Math.round(cooldown / 60_000)} min.` : ''
       const reason = String(err?.message).replace(/\.$/, '')
       logger.warn?.(`${who} ${kind} failed: ${reason}.${benchNote}`)
@@ -714,6 +732,7 @@ export function apply(ctx: Context, config: RawConfig) {
     signal: AbortSignal | undefined,
     attempt: (provider: MyProvider, key: string, signal: AbortSignal) => Promise<SearchResult>,
     weak?: (result: SearchResult) => boolean,
+    trail: string[] = [],
   ): Promise<SearchResult> {
     const leads: Attempt[] = []
     const rest: Attempt[] = []
@@ -724,7 +743,6 @@ export function apply(ctx: Context, config: RawConfig) {
     // A child of the caller's signal: aborting it cancels a race's losers
     // without touching the caller, and a caller abort still reaches them all.
     const group = attemptSignal(signal, ATTEMPT_TIMEOUT_MS.search, 'parallel search')
-    const trail: string[] = []
     type Settled = { status: 'fulfilled'; value: SearchResult } | { status: 'rejected'; error: unknown }
     const runs = leads.map((a): Promise<Settled> =>
       tryAttempt('search', a, group.signal, attempt, trail).then(
@@ -836,11 +854,12 @@ export function apply(ctx: Context, config: RawConfig) {
 
   ctx.effect(() => ctx.web?.registerSearchProvider({
     id: 'web-search-free',
-    available: () => getActiveProviders('search').length > 0,
+    available: () => getActiveProviders('search').length > 0 || resolved().keylessParallelSearch === true,
     async search(request: any, signal: any) {
       const current = resolved()
       const attempts = orderedAttempts('search')
-      if (attempts.length === 0) {
+      const parallelEnabled = current.keylessParallelSearch === true
+      if (attempts.length === 0 && !parallelEnabled) {
         throw new Error('No web search providers configured. Please set at least one API key in config.')
       }
       const options = searchOptions(current, request.maxResults)
@@ -859,7 +878,7 @@ export function apply(ctx: Context, config: RawConfig) {
       // are benched.
       const cacheKey = JSON.stringify([
         request.query, getActiveProviders('search').map((a) => a.provider.name),
-        strategy, width, options, preferred, snippetLength,
+        strategy, width, options, preferred, snippetLength, parallelEnabled,
       ])
       const cached = searchCache.get(cacheKey)
       if (cached) usage.cacheHit('search')
@@ -875,6 +894,15 @@ export function apply(ctx: Context, config: RawConfig) {
         ? [...attempts.filter((a) => !noFreshness(a)), ...attempts.filter(noFreshness)]
         : attempts
 
+      const finalize = (result: SearchResult) => finalizeSearch(result, {
+        query: request.query,
+        freshness: options.freshness,
+        blocked,
+        preferred,
+        snippetLength,
+        maxResults: targetResults,
+      })
+
       // Blocked domains are filtered per attempt, not after the fact: an
       // engine whose every hit was blocked has found nothing, and under
       // `fallback` that must hand over to the next engine.
@@ -884,22 +912,42 @@ export function apply(ctx: Context, config: RawConfig) {
         if (sources.length === 0) {
           throw new ProviderError(`${provider.name} search returned no results outside the blocked domains.`)
         }
+        // With the external fallback enabled, give the rest of the configured
+        // chain a chance if none of this engine's hits survives final filtering.
+        if (parallelEnabled && !result.content?.trim() && !finalize({ sources }).sources?.length) {
+          throw new ProviderError(`${provider.name} search returned no usable results.`)
+        }
         return { ...result, sources }
       }
 
       const weak = (result: SearchResult) => isWeakSearch(result, targetResults, options.freshness)
-      const result = strategy === 'race' || strategy === 'merge'
-        ? await runParallel(strategy, width, searchAttempts, signal, attempt, weak)
-        : await runChain('search', searchAttempts, signal, attempt, weak)
-
-      const finalized = finalizeSearch(result, {
-        query: request.query,
-        freshness: options.freshness,
-        blocked,
-        preferred,
-        snippetLength,
-        maxResults: targetResults,
-      })
+      const trail: string[] = []
+      let result: SearchResult | undefined
+      if (searchAttempts.length > 0) {
+        try {
+          result = strategy === 'race' || strategy === 'merge'
+            ? await runParallel(strategy, width, searchAttempts, signal, attempt, weak, trail)
+            : await runChain('search', searchAttempts, signal, attempt, weak, trail)
+        } catch (err) {
+          if (!parallelEnabled || signal?.aborted) throw err
+        }
+      }
+      // Weak or partial results can still be useful. Only send the query
+      // outside the configured chain when there is nothing usable to return.
+      if (!result && parallelEnabled && resolved().keylessParallelSearch === true) {
+        if (signal?.aborted) throw signal.reason ?? new Error('web search aborted')
+        if ((benchedUntil.get(parallelSearchBenchKey) ?? 0) > Date.now()) {
+          trail.push('parallel (keyless): cooling down')
+        } else {
+          try {
+            result = await tryAttempt('search', parallelSearchAttempt, signal, attempt, trail)
+          } catch (err) {
+            if (signal?.aborted) throw err
+          }
+        }
+      }
+      if (!result) throw chainFailure('search', trail)
+      const finalized = finalize(result)
       const answer = { content: finalized.content ?? '', sources: finalized.sources ?? [] }
       searchCache.set(cacheKey, answer, cacheTtl(current))
       return { ...answer, sources: [...answer.sources], truncated: false }
@@ -993,7 +1041,7 @@ export function apply(ctx: Context, config: RawConfig) {
 
   /**
    * The card's view of usage: one row per configured (engine, key), keys
-   * masked, plus the keyless fetch fallback once it has been used. Engines in
+   * masked, plus keyless fallbacks once used. Engines in
    * configured order, so the table reads like the call order above it.
    */
   function statsSnapshot() {
@@ -1014,6 +1062,7 @@ export function apply(ctx: Context, config: RawConfig) {
     }
     for (const { provider, keys } of getActiveProviders('search')) for (const key of keys) row(provider, key)
     if (usage.has('jina', '')) row(availableProviders.jina, '')
+    if (usage.has(parallelProvider.name, '')) row(parallelProvider, '')
     return {
       since: usage.since,
       cacheHits: usage.cacheHits,
