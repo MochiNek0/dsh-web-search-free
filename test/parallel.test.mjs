@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../dist/index.js'
+import { tavilyProvider } from '../dist/providers/tavily.js'
 
 const parallelHost = 'mcp.parallel.ai'
 const tavilyHost = 'api.tavily.com'
@@ -182,7 +183,7 @@ test('Parallel cooldown skips requests until Retry-After expires (seconds or dat
     await assert.rejects(search.search({ query }), /parallel.*429/)
     const calls = hosts.length
     now += seconds * 1000 - 1
-    await assert.rejects(search.search({ query }), /parallel.*cooling down/)
+    await assert.rejects(search.search({ query }), /Parallel.*cooling down/)
     assert.equal(hosts.length, calls)
     now += 1
   }
@@ -278,4 +279,36 @@ test('Parallel attempt timeout covers a stalled body read', async (t) => {
   })))
   const search = register({ keylessParallelSearch: true })
   await assert.rejects(search.search({ query }), /parallel search timed out after 10000ms/)
+})
+
+test('an unexpected error evaluating a result never sends the query to Parallel', async (t) => {
+  const hosts = mockFetch(t, () => mcpResponse(hits('parallel.example')))
+  const original = tavilyProvider.search
+  t.after(() => { tavilyProvider.search = original })
+  tavilyProvider.search = async () => ({
+    sources: hits('primary.example').map((hit) => ({ ...hit, snippet: 42 })),
+  })
+  for (const searchStrategy of strategies) {
+    const search = register({ tavilyApiKey: 'test', keylessParallelSearch: true, searchStrategy })
+    await assert.rejects(search.search({ query }), TypeError)
+  }
+  assert.deepEqual(hosts, [])
+})
+
+test('a broken error body still honors Retry-After across searches', async (t) => {
+  const hosts = mockFetch(t, () => new Response(new ReadableStream({
+    cancel() { throw new Error('connection reset') },
+  }), { status: 503, headers: { 'Retry-After': '60' } }))
+  const search = register({ keylessParallelSearch: true })
+  await assert.rejects(search.search({ query }), /HTTP 503/)
+  await assert.rejects(search.search({ query }), /cooling down/)
+  assert.deepEqual(hosts, [parallelHost])
+})
+
+test('an already cancelled keyless-only search preserves the caller reason', async (t) => {
+  const hosts = mockFetch(t, () => mcpResponse(hits('parallel.example')))
+  const search = register({ keylessParallelSearch: true })
+  const reason = new Error('cancelled before search')
+  await assert.rejects(search.search({ query }, AbortSignal.abort(reason)), (error) => error === reason)
+  assert.deepEqual(hosts, [])
 })

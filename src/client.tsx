@@ -538,7 +538,7 @@ const zh = {
   "opt.tavilySearchDepth.advanced": "advanced（2 credits）",
   "adv.keylessParallelSearch": "Parallel 免 Key 搜索兜底",
   "adv.keylessParallelSearch.hint":
-    "只有已配置的引擎都没有可用结果时，才把查询发给 Parallel。免费，有速率限制。请勿发送敏感查询。",
+    "其他引擎都没有可用结果时，才将查询发给 Parallel。未配置其他引擎时，每次未命中缓存的查询都会发给 Parallel。免费，有速率限制。请勿发送敏感查询。",
   "adv.fetchSource": "web_fetch 抓取来源",
   "adv.fetchSource.hint":
     "providers：用填了 Key 的引擎按顺序抓取，再按开关决定是否用无 Key Jina，最后退回 dsh 自带的本地抓取。dsh：直接用 dsh 自带的本地抓取（免费、URL 不发给第三方，但不渲染 JS，部分站点会被拦）。",
@@ -719,7 +719,7 @@ const en: Record<keyof typeof zh, string> = {
   "opt.tavilySearchDepth.advanced": "advanced (2 credits)",
   "adv.keylessParallelSearch": "Keyless Parallel search fallback",
   "adv.keylessParallelSearch.hint":
-    "Sends the query to Parallel only when configured engines return no usable results. Free and rate-limited. Avoid sensitive queries.",
+    "Sends the query to Parallel if other engines return no usable results. With no other engines configured, every uncached query goes to Parallel. Free and rate-limited. Avoid sensitive queries.",
   "adv.fetchSource": "web_fetch source",
   "adv.fetchSource.hint":
     "providers: keyed engines fetch in call order, then keyless Jina when enabled, then dsh's local fetcher. dsh: always use dsh's local fetcher (free, the URL goes to no third party, but no JS rendering, and some sites block it).",

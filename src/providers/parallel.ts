@@ -63,7 +63,8 @@ export const parallelProvider: WebSearchProvider = {
       signal,
     });
     if (!res.ok) {
-      await res.body?.cancel();
+      // A broken response stream must not hide the status or Retry-After.
+      void res.body?.cancel().catch(() => {});
       throw new ProviderError(`Parallel search failed: HTTP ${res.status}`, res.status, retryAfterMs(res));
     }
 

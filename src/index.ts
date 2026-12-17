@@ -176,7 +176,7 @@ const configFields = () => ({
   keylessJinaFetch: Schema.boolean().default(true)
     .description('所有带 Key 的抓取都失败时，用不带 Key 的 Jina Reader 兜底（有速率限制）；Jina 也失败时仍会尝试 dsh 本地抓取。'),
   keylessParallelSearch: Schema.boolean().default(false)
-    .description('开启后，已配置的引擎都没有可用搜索结果时，将查询发给 Parallel 免 Key 搜索（有速率限制）。'),
+    .description('开启后，已配置的引擎都没有可用搜索结果时，将查询发给 Parallel 免 Key 搜索（有速率限制）。未配置其他引擎时，每次未命中缓存的查询都会发给 Parallel。'),
   cacheMinutes: Schema.natural().max(60).default(10)
     .description('相同的搜索或抓取在这么多分钟内直接返回缓存，不再消耗额度。0 为关闭。缓存只在内存里，重启即清空。'),
   showSidebarPanel: Schema.boolean().default(true)
@@ -449,6 +449,8 @@ function attemptSignal(parent: AbortSignal | undefined, ms: number, label: strin
 /** At most this many per-attempt reasons go into an all-failed error. */
 const MAX_REPORTED_FAILURES = 6
 
+class ChainFailure extends Error {}
+
 /**
  * The error thrown when every attempt failed. It lists each attempt's reason
  * rather than only the last one: "tavily: 429, exa: timeout, brave: 401"
@@ -456,10 +458,10 @@ const MAX_REPORTED_FAILURES = 6
  * whichever engine happened to be tried last.
  */
 function chainFailure(kind: 'search' | 'fetch', trail: readonly string[]): Error {
-  if (trail.length === 0) return new Error(`All configured ${kind} providers failed.`)
+  if (trail.length === 0) return new ChainFailure(`All configured ${kind} providers failed.`)
   const shown = trail.slice(0, MAX_REPORTED_FAILURES)
   const more = trail.length - shown.length
-  return new Error(
+  return new ChainFailure(
     `All configured ${kind} providers failed (${trail.length} attempt${trail.length === 1 ? '' : 's'}): ` +
       shown.join('; ') +
       (more > 0 ? `; and ${more} more` : ''),
@@ -705,14 +707,16 @@ export function apply(ctx: Context, config: RawConfig) {
   ): Promise<T> {
     let fallback: T | undefined
     for (const a of attempts) {
+      let result: T
       try {
-        const result = await tryAttempt(kind, a, signal, attempt, trail)
-        if (!weak?.(result)) return result
-        fallback ??= result
-        logger.warn?.(`Provider ${a.provider.name} ${kind} returned a suspiciously short result. Trying next key/provider...`)
-      } catch (err: any) {
+        result = await tryAttempt(kind, a, signal, attempt, trail)
+      } catch (err) {
         if (signal?.aborted) throw err
+        continue
       }
+      if (!weak?.(result)) return result
+      fallback ??= result
+      logger.warn?.(`Provider ${a.provider.name} ${kind} returned a suspiciously short result. Trying next key/provider...`)
     }
     if (fallback !== undefined) return fallback
     throw chainFailure(kind, trail)
@@ -922,31 +926,22 @@ export function apply(ctx: Context, config: RawConfig) {
 
       const weak = (result: SearchResult) => isWeakSearch(result, targetResults, options.freshness)
       const trail: string[] = []
-      let result: SearchResult | undefined
-      if (searchAttempts.length > 0) {
-        try {
-          result = strategy === 'race' || strategy === 'merge'
-            ? await runParallel(strategy, width, searchAttempts, signal, attempt, weak, trail)
-            : await runChain('search', searchAttempts, signal, attempt, weak, trail)
-        } catch (err) {
-          if (!parallelEnabled || signal?.aborted) throw err
-        }
-      }
-      // Weak or partial results can still be useful. Only send the query
-      // outside the configured chain when there is nothing usable to return.
-      if (!result && parallelEnabled && resolved().keylessParallelSearch === true) {
-        if (signal?.aborted) throw signal.reason ?? new Error('web search aborted')
+      let result: SearchResult
+      try {
+        result = searchAttempts.length > 0 && (strategy === 'race' || strategy === 'merge')
+          ? await runParallel(strategy, width, searchAttempts, signal, attempt, weak, trail)
+          : await runChain('search', searchAttempts, signal, attempt, weak, trail)
+      } catch (err) {
+        // Only an exhausted chain can send the query to Parallel. Check consent
+        // again because the user may have disabled it while engines were running.
+        if (signal?.aborted) throw signal.reason ?? err
+        if (!(err instanceof ChainFailure)) throw err
+        if (!parallelEnabled || resolved().keylessParallelSearch !== true) throw err
         if ((benchedUntil.get(parallelSearchBenchKey) ?? 0) > Date.now()) {
-          trail.push('parallel (keyless): cooling down')
-        } else {
-          try {
-            result = await tryAttempt('search', parallelSearchAttempt, signal, attempt, trail)
-          } catch (err) {
-            if (signal?.aborted) throw err
-          }
+          throw new Error(`${err.message} Parallel search is cooling down.`)
         }
+        result = await runChain('search', [parallelSearchAttempt], signal, attempt, undefined, trail)
       }
-      if (!result) throw chainFailure('search', trail)
       const finalized = finalize(result)
       const answer = { content: finalized.content ?? '', sources: finalized.sources ?? [] }
       searchCache.set(cacheKey, answer, cacheTtl(current))
