@@ -937,33 +937,59 @@ export function apply(ctx: Context, config: RawConfig) {
         if (sources.length === 0) {
           throw new ProviderError(`${provider.name} search returned no results outside the blocked domains.`)
         }
-        // With the external fallback enabled, give the rest of the configured
-        // chain a chance if none of this engine's hits survives final filtering.
-        if (parallelEnabled && !result.content?.trim() && !finalize({ sources }).sources?.length) {
-          throw new ProviderError(`${provider.name} search returned no usable results.`)
-        }
         return { ...result, sources }
       }
 
       const weak = (result: SearchResult) => isWeakSearch(result, targetResults, options.freshness)
       const trail: string[] = []
+
+      /**
+       * Whether the user still consents to the keyless fallback — read again
+       * because they may have switched it off while the engines were running.
+       *
+       * Nothing above this point knows about the switch: how the configured
+       * chain is walked, and how much of each engine's quota that costs, is
+       * the same whether Parallel is on or off.
+       */
+      const parallelAllowed = () => parallelEnabled && resolved().keylessParallelSearch === true
+
+      /** And whether it may be asked right now, rather than cooling down. */
+      const parallelReady = () => parallelAllowed() && benchedUntil(parallelSearchBenchKey) <= Date.now()
+
+      const searchParallel = () =>
+        runChain('search', [parallelSearchAttempt], signal, attempt, undefined, trail)
+
       let result: SearchResult
+      let fromParallel = false
       try {
         result = searchAttempts.length > 0 && (strategy === 'race' || strategy === 'merge')
           ? await runParallel(strategy, width, searchAttempts, signal, attempt, weak, trail)
           : await runChain('search', searchAttempts, signal, attempt, weak, trail)
       } catch (err) {
-        // Only an exhausted chain can send the query to Parallel. Check consent
-        // again because the user may have disabled it while engines were running.
+        // Only an exhausted chain can send the query to Parallel.
         if (signal?.aborted) throw signal.reason ?? err
         if (!(err instanceof ChainFailure)) throw err
-        if (!parallelEnabled || resolved().keylessParallelSearch !== true) throw err
+        if (!parallelAllowed()) throw err
         if (benchedUntil(parallelSearchBenchKey) > Date.now()) {
           throw new Error(`${err.message} Parallel search is cooling down.`)
         }
-        result = await runChain('search', [parallelSearchAttempt], signal, attempt, undefined, trail)
+        result = await searchParallel()
+        fromParallel = true
       }
-      const finalized = finalize(result)
+
+      let finalized = finalize(result)
+      // The chain answered, but post-processing (freshness, invalid URLs,
+      // de-duplication) left nothing to hand over — which is the same dead end
+      // as a chain that failed outright, only visible one step later.
+      if (!fromParallel && !finalized.content?.trim() && !finalized.sources?.length && parallelReady()) {
+        try {
+          finalized = finalize(await searchParallel())
+        } catch (err) {
+          if (signal?.aborted) throw signal.reason ?? err
+          // Parallel is a bonus here, not a requirement: the empty answer the
+          // configured chain produced stands, exactly as it would without it.
+        }
+      }
       const answer = { content: finalized.content ?? '', sources: finalized.sources ?? [] }
       searchCache.set(cacheKey, answer, cacheTtl(current))
       return { ...answer, sources: [...answer.sources], truncated: false }

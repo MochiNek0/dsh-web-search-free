@@ -173,6 +173,35 @@ test('unusable results give the rest of the configured chain a chance in merge m
   assert.deepEqual(hosts, [tavilyHost, exaHost, tavilyHost])
 })
 
+// The two halves of one promise: enabling Parallel must not change how the
+// configured chain is walked, only what happens once it has finished.
+const postFilterChain = (host) => {
+  if (host === tavilyHost) {
+    return Response.json({ results: hits('invalid.example').map((source) => ({ ...source, url: source.url.replace('https:', 'ftp:') })) })
+  }
+  assert.equal(host, parallelHost)
+  return mcpResponse(hits('parallel.example'))
+}
+
+test('an answer emptied by post-filtering reaches Parallel without re-running the chain', async (t) => {
+  const hosts = mockFetch(t, postFilterChain)
+  const search = register({
+    tavilyApiKey: 'tavily-test', exaApiKey: 'exa-test', providerOrder: ['tavily', 'exa'],
+    keylessParallelSearch: true,
+  })
+  assert.equal((await search.search({ query })).sources.length, 3)
+  assert.deepEqual(hosts, [tavilyHost, parallelHost])
+})
+
+test('the same chain costs the same engines with Parallel off, and answers empty', async (t) => {
+  const hosts = mockFetch(t, postFilterChain)
+  const search = register({
+    tavilyApiKey: 'tavily-test', exaApiKey: 'exa-test', providerOrder: ['tavily', 'exa'],
+  })
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual(hosts, [tavilyHost])
+})
+
 test('Parallel opens an MCP session before the tool call and reuses it', async (t) => {
   const seen = []
   mockFetch(t, (host, init) => {
