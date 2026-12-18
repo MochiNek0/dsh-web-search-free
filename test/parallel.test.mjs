@@ -367,6 +367,32 @@ test('Retry-After on a transient failure benches nothing', async (t) => {
   assert.deepEqual(hosts, [parallelHost, parallelHost])
 })
 
+test('a success already in flight leaves a cooldown set meanwhile in place', async (t) => {
+  const original = Date.now
+  t.after(() => { Date.now = original })
+  let now = Date.parse('2026-12-17T20:00:00Z')
+  // Every reading moves the clock on, so "set after this attempt started" is
+  // decided by the order of events rather than by how fast the test runs.
+  Date.now = () => (now += 1)
+  let reachedTool
+  const inFlight = new Promise((resolve) => { reachedTool = resolve })
+  let answerSlow
+  const slow = new Promise((resolve) => { answerSlow = resolve })
+  const hosts = mockFetch(t, () => {
+    if (hosts.length > 1) return new Response(null, { status: 429, headers: { 'Retry-After': '30' } })
+    reachedTool()
+    return slow
+  })
+  const search = register({ keylessParallelSearch: true })
+  const first = search.search({ query })
+  await inFlight
+  await assert.rejects(search.search({ query }), /429/)
+  answerSlow(mcpResponse(hits('parallel.example')))
+  assert.equal((await first).sources.length, 3)
+  await assert.rejects(search.search({ query }), /cooling down/)
+  assert.deepEqual(hosts, [parallelHost, parallelHost])
+})
+
 test('MCP tool errors redact the message and rate limits cool down without Retry-After', async (t) => {
   const hosts = mockFetch(t, () => Response.json({ jsonrpc: '2.0', id: 1, result: {
     isError: true, content: [{ type: 'text', text: `429 Too Many Requests for ${query}` }],

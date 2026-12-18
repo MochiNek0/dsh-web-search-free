@@ -616,8 +616,19 @@ export function apply(ctx: Context, config: RawConfig) {
     return activeProviders
   }
 
-  /** `${engine}:${key}` → epoch ms until which that key is benched. */
-  const benchedUntil = new Map<string, number>()
+  /**
+   * A bench: when it was imposed, and when it ends. The first half is what
+   * makes a success safe to act on — a result that was already in flight when
+   * a concurrent attempt was benched must not clear that newer bench, while a
+   * revived key benched before the attempt started still gets freed.
+   */
+  type Bench = { setAt: number; until: number }
+
+  /** `${engine}:${key}` → that key's bench, while it has one. */
+  const benches = new Map<string, Bench>()
+
+  /** Epoch ms until which `${engine}:${key}` is benched; 0 when it is ready. */
+  const benchedUntil = (id: string) => benches.get(id)?.until ?? 0
 
   /** One (engine, key) pair to try. An empty `key` is a keyless call. */
   type Attempt = { provider: MyProvider; key: string }
@@ -635,7 +646,7 @@ export function apply(ctx: Context, config: RawConfig) {
     const benched: Attempt[] = []
     for (const { provider, keys } of getActiveProviders(kind)) {
       for (const key of keys) {
-        const until = benchedUntil.get(`${provider.name}:${key}`) ?? 0
+        const until = benchedUntil(`${provider.name}:${key}`)
         ;(until > now ? benched : ready).push({ provider, key })
       }
     }
@@ -673,11 +684,9 @@ export function apply(ctx: Context, config: RawConfig) {
     const started = Date.now()
     try {
       const result = await attempt(provider, key, scoped.signal)
-      // A successful Parallel search may have started before a simultaneous
-      // request set a cooldown. Leave that cooldown in place.
-      if (provider !== parallelProvider || (benchedUntil.get(benchKey) ?? 0) <= started) {
-        benchedUntil.delete(benchKey)
-      }
+      // This success says the key worked, as of when the attempt started. A
+      // bench imposed since then came from a newer failure and stands.
+      if ((benches.get(benchKey)?.setAt ?? 0) <= started) benches.delete(benchKey)
       usage.record(provider.name, key, kind, Date.now() - started)
       return result
     } catch (err: any) {
@@ -685,10 +694,9 @@ export function apply(ctx: Context, config: RawConfig) {
       usage.record(provider.name, key, kind, Date.now() - started, String(err?.message))
       const cooldown = cooldownFor(err, kind)
       if (cooldown !== undefined) {
-        const until = Date.now() + cooldown
-        benchedUntil.set(benchKey, provider === parallelProvider
-          ? Math.max(benchedUntil.get(benchKey) ?? 0, until)
-          : until)
+        // Never shorten a bench a concurrent failure asked for more of.
+        const now = Date.now()
+        benches.set(benchKey, { setAt: now, until: Math.max(benchedUntil(benchKey), now + cooldown) })
       }
       const benchNote = cooldown !== undefined ? ` Benched for ${formatCooldown(cooldown)}.` : ''
       const reason = String(err?.message).replace(/\.$/, '')
@@ -950,7 +958,7 @@ export function apply(ctx: Context, config: RawConfig) {
         if (signal?.aborted) throw signal.reason ?? err
         if (!(err instanceof ChainFailure)) throw err
         if (!parallelEnabled || resolved().keylessParallelSearch !== true) throw err
-        if ((benchedUntil.get(parallelSearchBenchKey) ?? 0) > Date.now()) {
+        if (benchedUntil(parallelSearchBenchKey) > Date.now()) {
           throw new Error(`${err.message} Parallel search is cooling down.`)
         }
         result = await runChain('search', [parallelSearchAttempt], signal, attempt, undefined, trail)
@@ -1060,7 +1068,7 @@ export function apply(ctx: Context, config: RawConfig) {
       const id = `${provider.name}:${key}`
       if (seen.has(id)) return
       seen.add(id)
-      const until = benchedUntil.get(id) ?? 0
+      const until = benchedUntil(id)
       rows.push({
         engine: provider.name,
         key: key ? maskKey(key) : null,
