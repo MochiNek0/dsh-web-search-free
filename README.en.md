@@ -110,7 +110,7 @@ There are two closer ways in, both opening the same form:
 3. The **"Enable web_fetch"** switch at the top: when off, `web_fetch` calls return a clear error.
 4. Click **Save**; it applies from the next search, no restart.
 
-Configure at least one engine, or search fails with `No web search providers configured.`
+Configure at least one engine, or enable and save **Keyless Parallel search fallback** under Advanced.
 
 The card also offers (hidden when the host does not serve the plugin routes):
 
@@ -132,6 +132,7 @@ The "Advanced" section at the bottom is collapsed by default and works untouched
 | Preferred domains     | `preferredDomains`    | One per line; results from them move to the top                                                                                               |
 | Snippet length        | `snippetLength`       | 100–1000, default 300; favors text near query terms                                                                                  |
 | Tavily search depth   | `tavilySearchDepth`   | `basic` (default, 1 credit) / `advanced` (2 credits)                                                                                          |
+| Parallel search fallback | `keylessParallelSearch` | Off by default. Tries one keyless search when configured engines return no usable results. |
 | Fetch source          | `fetchSource`         | `providers` (default): keyed engines → keyless Jina when enabled → dsh's local fetcher; `dsh`: local only (free, no third party, no JS rendering) |
 | Keyless fetch fallback | `keylessJinaFetch`   | On by default: when every keyed fetch fails, use Jina Reader without a key (20 req/min; the URL is sent to Jina)                              |
 | Cache                 | `cacheMinutes`        | 0–60 minutes, default 10; identical requests are served from cache without using quota. 0 turns it off                                        |
@@ -139,6 +140,10 @@ The "Advanced" section at the bottom is collapsed by default and works untouched
 Each (engine, key) attempt has its own time limit (10 s search, 20 s fetch). A key that returns 401/402/403/429 or reports exhausted quota moves to the back of the chain for a while (2 minutes for 429, 30 minutes otherwise). When everything fails, the error lists each attempt's reason with keys masked.
 
 Every strategy shares one final pass: HTTP(S) URL validation, normalized de-duplication, blocked-domain filtering, dropping results outside the time range, and truncation to the requested result count. Results keep the engine's (or the merge's) order, except that preferred domains move to the front. Dates are normalized to ISO-8601, with relative strings such as "5 days ago", "3天前" or "昨天" resolved when the response arrives; Baidu timestamps are read as Beijing time.
+
+When enabled, Parallel runs only after the normal `fallback`, `race`, or `merge` flow has no usable answer. A weak result that the normal flow can still return is enough. Parallel can also run with no other engines configured. Keyless access is free and rate-limited; a 429 defers retries by its `Retry-After` when there is one, never for longer than 30 minutes. The keyless endpoint uses Parallel's default region and language. The host still applies blocked-domain and time-range filters.
+
+When the fallback runs, the dsh host sends the search query to `mcp.parallel.ai` with a fixed User-Agent identifying this plugin. Parallel sees the host's public IP address. Avoid sending sensitive searches to this service. See the [Parallel Privacy Policy](https://parallel.ai/privacy-policy) and [Customer Terms](https://parallel.ai/customer-terms).
 
 ### Quality-first example
 
