@@ -409,16 +409,29 @@ const QUOTA_MESSAGE = /quota|credits?\b|run out of|insufficient|balance|exceeded
  * A 403 on FETCH is left alone: it is as likely to be the target site refusing
  * the scraper as the key being bad, and benching a key for one site's wall
  * would cost every other URL.
+ *
+ * A `Retry-After` is read on 429 only, and never past `COOLDOWN_MS.quota`: it
+ * answers "when may I retry this rate limit", which is neither a question a
+ * 401 is asking nor a licence for a far-future date to bench a working key
+ * for hours.
  */
 function cooldownFor(err: unknown, kind: 'search' | 'fetch'): number | undefined {
-  if (err instanceof ProviderError && err.retryAfterMs !== undefined) return err.retryAfterMs
   const status = err instanceof ProviderError ? err.status : undefined
   if (status === 401 || (status === 403 && kind === 'search')) return COOLDOWN_MS.auth
   if (status === 402) return COOLDOWN_MS.quota
-  if (status === 429) return QUOTA_MESSAGE.test(String((err as Error).message)) ? COOLDOWN_MS.quota : COOLDOWN_MS.rate
+  if (status === 429) {
+    const retryAfter = err instanceof ProviderError ? err.retryAfterMs : undefined
+    if (retryAfter !== undefined) return Math.min(retryAfter, COOLDOWN_MS.quota)
+    return QUOTA_MESSAGE.test(String((err as Error).message)) ? COOLDOWN_MS.quota : COOLDOWN_MS.rate
+  }
   // Envelope-style errors (AnySearch `code`, SerpApi `error`) arrive on a 200.
   if (status === undefined && err instanceof ProviderError && QUOTA_MESSAGE.test(err.message)) return COOLDOWN_MS.quota
   return undefined
+}
+
+/** A cooldown for a log line. Sub-minute benches read in seconds, not as `0 min`. */
+function formatCooldown(ms: number): string {
+  return ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`
 }
 
 /**
@@ -677,7 +690,7 @@ export function apply(ctx: Context, config: RawConfig) {
           ? Math.max(benchedUntil.get(benchKey) ?? 0, until)
           : until)
       }
-      const benchNote = cooldown !== undefined ? ` Benched for ${Math.round(cooldown / 60_000)} min.` : ''
+      const benchNote = cooldown !== undefined ? ` Benched for ${formatCooldown(cooldown)}.` : ''
       const reason = String(err?.message).replace(/\.$/, '')
       logger.warn?.(`${who} ${kind} failed: ${reason}.${benchNote}`)
       trail?.push(`${provider.name} (${key ? maskKey(key) : 'keyless'}): ${reason}`)

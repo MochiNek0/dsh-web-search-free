@@ -13,10 +13,10 @@ const userAgent = 'dsh-web-search-free (+https://github.com/MochiNek0/dsh-web-se
 const protocolVersion = '2025-06-18'
 const sessionId = 'test-session'
 
-function register(config) {
+function register(config, warnings = []) {
   let search
   apply({
-    logger: () => ({ warn() {} }),
+    logger: () => ({ warn(message) { warnings.push(String(message)) } }),
     inject() {},
     effect(run) { run() },
     web: {
@@ -322,6 +322,51 @@ test('Parallel cooldown skips requests until Retry-After expires (seconds or dat
   assert.deepEqual(hosts, [parallelHost, parallelHost, parallelHost])
 })
 
+test('a short Retry-After is logged in seconds, not as 0 min', async (t) => {
+  const warnings = []
+  mockFetch(t, () => new Response(null, { status: 429, headers: { 'Retry-After': '15' } }))
+  const search = register({ keylessParallelSearch: true }, warnings)
+  await assert.rejects(search.search({ query }), /429/)
+  assert.ok(warnings.some((line) => line.includes('Benched for 15 s')), warnings.join('\n'))
+})
+
+test('a huge Retry-After is capped at the quota cooldown', async (t) => {
+  const originalNow = Date.now
+  t.after(() => { Date.now = originalNow })
+  let now = Date.parse('2026-12-17T20:00:00Z')
+  Date.now = () => now
+  const warnings = []
+  const hosts = mockFetch(t, () => hosts.length === 1
+    ? new Response(null, { status: 429, headers: { 'Retry-After': '86400' } })
+    : mcpResponse(hits('parallel.example')))
+  const search = register({ keylessParallelSearch: true }, warnings)
+  await assert.rejects(search.search({ query }), /429/)
+  assert.ok(warnings.some((line) => line.includes('Benched for 30 min')), warnings.join('\n'))
+  now += 30 * 60_000 - 1
+  await assert.rejects(search.search({ query }), /cooling down/)
+  now += 1
+  assert.equal((await search.search({ query })).sources.length, 3)
+  assert.deepEqual(hosts, [parallelHost, parallelHost])
+})
+
+test('an auth failure keeps its own cooldown even when Retry-After is short', async (t) => {
+  const warnings = []
+  const hosts = mockFetch(t, () => new Response(null, { status: 401, headers: { 'Retry-After': '1' } }))
+  const search = register({ keylessParallelSearch: true }, warnings)
+  await assert.rejects(search.search({ query }), /HTTP 401/)
+  assert.ok(warnings.some((line) => line.includes('Benched for 30 min')), warnings.join('\n'))
+  await assert.rejects(search.search({ query }), /cooling down/)
+  assert.deepEqual(hosts, [parallelHost])
+})
+
+test('Retry-After on a transient failure benches nothing', async (t) => {
+  const hosts = mockFetch(t, () => new Response(null, { status: 503, headers: { 'Retry-After': '600' } }))
+  const search = register({ keylessParallelSearch: true })
+  await assert.rejects(search.search({ query }), /HTTP 503/)
+  await assert.rejects(search.search({ query }), /HTTP 503/)
+  assert.deepEqual(hosts, [parallelHost, parallelHost])
+})
+
 test('MCP tool errors redact the message and rate limits cool down without Retry-After', async (t) => {
   const hosts = mockFetch(t, () => Response.json({ jsonrpc: '2.0', id: 1, result: {
     isError: true, content: [{ type: 'text', text: `429 Too Many Requests for ${query}` }],
@@ -429,9 +474,9 @@ test('an unexpected error evaluating a result never sends the query to Parallel'
 test('a broken error body still honors Retry-After across searches', async (t) => {
   const hosts = mockFetch(t, () => new Response(new ReadableStream({
     cancel() { throw new Error('connection reset') },
-  }), { status: 503, headers: { 'Retry-After': '60' } }))
+  }), { status: 429, headers: { 'Retry-After': '60' } }))
   const search = register({ keylessParallelSearch: true })
-  await assert.rejects(search.search({ query }), /HTTP 503/)
+  await assert.rejects(search.search({ query }), /HTTP 429/)
   await assert.rejects(search.search({ query }), /cooling down/)
   assert.deepEqual(hosts, [parallelHost])
 })

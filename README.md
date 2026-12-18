@@ -141,7 +141,7 @@ dsh plugin --profile web add .
 
 所有搜索策略都会经过统一后处理：校验 HTTP(S) URL、规范化去重、再次屏蔽域名、丢弃超出时间范围的结果，并截断到请求的结果数。结果保持引擎（或 merge 融合后）的排序，只把优先域名提到最前。日期会统一为 ISO-8601，`5 days ago`、`3天前`、`昨天` 等相对时间会在收到响应时换算，百度的时间按北京时间解析。
 
-开启 Parallel 搜索兜底后，`fallback`、`race` 和 `merge` 都会先走原有流程，只在没有可用结果时尝试 Parallel。只要已有结果可用，即使偏弱也直接保留。未配置其他引擎时可单独使用。免 Key 通道免费、有速率限制，限流时会按 `Retry-After` 暂停尝试。该通道使用 Parallel 的默认地区和语言，屏蔽域名和时间范围仍由宿主过滤。
+开启 Parallel 搜索兜底后，`fallback`、`race` 和 `merge` 都会先走原有流程，只在没有可用结果时尝试 Parallel。只要已有结果可用，即使偏弱也直接保留。未配置其他引擎时可单独使用。免 Key 通道免费、有速率限制，429 会按 `Retry-After` 暂停尝试，最长 30 分钟。该通道使用 Parallel 的默认地区和语言，屏蔽域名和时间范围仍由宿主过滤。
 
 使用兜底时，dsh 主机会把搜索词发到 `mcp.parallel.ai`，并附带用于标识本插件的固定 User-Agent。Parallel 会收到主机的出口 IP。请勿将敏感查询发送给此服务。政策说明参见 [Parallel 隐私政策](https://parallel.ai/privacy-policy)和[服务条款](https://parallel.ai/customer-terms)。
 
