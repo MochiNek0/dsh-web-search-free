@@ -2,12 +2,16 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { apply } from '../dist/index.js'
 import { tavilyProvider } from '../dist/providers/tavily.js'
+import { resetParallelSession } from '../dist/providers/parallel.js'
 
 const parallelHost = 'mcp.parallel.ai'
 const tavilyHost = 'api.tavily.com'
 const exaHost = 'api.exa.ai'
 const query = 'Node.js URL documentation'
 const strategies = ['fallback', 'race', 'merge']
+const userAgent = 'dsh-web-search-free (+https://github.com/MochiNek0/dsh-web-search-free)'
+const protocolVersion = '2025-06-18'
+const sessionId = 'test-session'
 
 function register(config) {
   let search
@@ -25,12 +29,36 @@ function register(config) {
   return search
 }
 
-function mockFetch(t, respond) {
+/** An `initialize` reply in the SSE shape the real server answers with. */
+function initResponse({ session = sessionId, version = protocolVersion } = {}) {
+  const headers = { 'Content-Type': 'text/event-stream' }
+  if (session) headers['Mcp-Session-Id'] = session
+  const message = { jsonrpc: '2.0', id: 0, result: { protocolVersion: version, capabilities: {} } }
+  return new Response(`event: message\r\ndata: ${JSON.stringify(message)}\r\n\r\n`, { headers })
+}
+
+/**
+ * Swap in a fetch stub for one test, starting from a closed MCP session.
+ *
+ * The handshake is answered here and left out of the recorded hosts, so a test
+ * about search behaviour sees only the `tools/call` requests. Tests about the
+ * handshake itself pass `handshake: false` and answer everything themselves.
+ */
+function mockFetch(t, respond, { handshake = true } = {}) {
   const original = globalThis.fetch
   const hosts = []
-  t.after(() => { globalThis.fetch = original })
+  resetParallelSession()
+  t.after(() => {
+    globalThis.fetch = original
+    resetParallelSession()
+  })
   globalThis.fetch = async (url, init) => {
     const host = new URL(url).hostname
+    if (handshake && host === parallelHost) {
+      const { method } = JSON.parse(init.body)
+      if (method === 'initialize') return initResponse()
+      if (method === 'notifications/initialized') return new Response(null, { status: 202 })
+    }
     hosts.push(host)
     return respond(host, init, url)
   }
@@ -73,7 +101,9 @@ for (const searchStrategy of strategies) {
       assert.deepEqual(init.headers, {
         'Content-Type': 'application/json',
         'Accept': 'application/json, text/event-stream',
-        'User-Agent': 'dsh-web-search-free (+https://github.com/MochiNek0/dsh-web-search-free)',
+        'MCP-Protocol-Version': protocolVersion,
+        'Mcp-Session-Id': sessionId,
+        'User-Agent': userAgent,
       })
       assert.deepEqual(JSON.parse(init.body), {
         jsonrpc: '2.0', id: 1, method: 'tools/call',
@@ -141,6 +171,107 @@ test('unusable results give the rest of the configured chain a chance in merge m
   })
   assert.equal((await search.search({ query })).sources.length, 3)
   assert.deepEqual(hosts, [tavilyHost, exaHost, tavilyHost])
+})
+
+test('Parallel opens an MCP session before the tool call and reuses it', async (t) => {
+  const seen = []
+  mockFetch(t, (host, init) => {
+    const message = JSON.parse(init.body)
+    seen.push({ method: message.method, headers: init.headers })
+    assert.equal(init.redirect, 'error')
+    if (message.method === 'initialize') {
+      assert.equal(message.id, 0)
+      assert.deepEqual(message.params, {
+        protocolVersion,
+        capabilities: {},
+        clientInfo: { name: 'dsh-web-search-free', version: '1.0.0' },
+      })
+      return initResponse()
+    }
+    if (message.method === 'notifications/initialized') {
+      assert.equal(message.id, undefined)
+      return new Response(null, { status: 202 })
+    }
+    return mcpResponse(hits('parallel.example'))
+  }, { handshake: false })
+  const search = register({ keylessParallelSearch: true })
+  assert.equal((await search.search({ query })).sources.length, 3)
+  assert.equal((await search.search({ query: 'another query' })).sources.length, 3)
+  assert.deepEqual(seen.map((r) => r.method), [
+    'initialize', 'notifications/initialized', 'tools/call', 'tools/call',
+  ])
+  // The handshake itself carries no session, everything after it does, and
+  // the custom User-Agent is on all of them.
+  assert.equal(seen[0].headers['Mcp-Session-Id'], undefined)
+  for (const { headers } of seen) {
+    assert.equal(headers['MCP-Protocol-Version'], protocolVersion)
+    assert.equal(headers['User-Agent'], userAgent)
+  }
+  for (const { headers } of seen.slice(1)) assert.equal(headers['Mcp-Session-Id'], sessionId)
+})
+
+test('a stateless server gets no session header, and its negotiated version back', async (t) => {
+  const seen = []
+  mockFetch(t, (host, init) => {
+    const message = JSON.parse(init.body)
+    seen.push({ method: message.method, headers: init.headers })
+    if (message.method === 'initialize') return initResponse({ session: null, version: '2025-03-26' })
+    if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })
+    return mcpResponse(hits('parallel.example'))
+  }, { handshake: false })
+  const search = register({ keylessParallelSearch: true })
+  assert.equal((await search.search({ query })).sources.length, 3)
+  assert.deepEqual(seen.map((r) => r.method), ['initialize', 'notifications/initialized', 'tools/call'])
+  for (const { headers } of seen) assert.ok(!('Mcp-Session-Id' in headers))
+  assert.equal(seen[0].headers['MCP-Protocol-Version'], protocolVersion)
+  assert.equal(seen[2].headers['MCP-Protocol-Version'], '2025-03-26')
+})
+
+test('an expired session is reopened once and the tool call retried', async (t) => {
+  const seen = []
+  let sessions = 0
+  mockFetch(t, (host, init) => {
+    const message = JSON.parse(init.body)
+    seen.push({ method: message.method, session: init.headers['Mcp-Session-Id'] })
+    if (message.method === 'initialize') return initResponse({ session: `session-${++sessions}` })
+    if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })
+    return init.headers['Mcp-Session-Id'] === 'session-1'
+      ? new Response(null, { status: 404 })
+      : mcpResponse(hits('parallel.example'))
+  }, { handshake: false })
+  const search = register({ keylessParallelSearch: true })
+  assert.equal((await search.search({ query })).sources.length, 3)
+  assert.deepEqual(seen.map((r) => r.method), [
+    'initialize', 'notifications/initialized', 'tools/call',
+    'initialize', 'notifications/initialized', 'tools/call',
+  ])
+  assert.equal(seen[5].session, 'session-2')
+})
+
+test('a 404 without a session id is reported rather than reopened', async (t) => {
+  const methods = []
+  mockFetch(t, (host, init) => {
+    const message = JSON.parse(init.body)
+    methods.push(message.method)
+    if (message.method === 'initialize') return initResponse({ session: null })
+    if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })
+    return new Response(null, { status: 404 })
+  }, { handshake: false })
+  const search = register({ keylessParallelSearch: true })
+  await assert.rejects(search.search({ query }), /HTTP 404/)
+  assert.deepEqual(methods, ['initialize', 'notifications/initialized', 'tools/call'])
+})
+
+test('a rate-limited handshake fails the search and benches Parallel', async (t) => {
+  const hosts = mockFetch(
+    t,
+    () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } }),
+    { handshake: false },
+  )
+  const search = register({ keylessParallelSearch: true })
+  await assert.rejects(search.search({ query }), /Parallel initialize failed: HTTP 429/)
+  await assert.rejects(search.search({ query }), /cooling down/)
+  assert.deepEqual(hosts, [parallelHost])
 })
 
 test('Parallel alone parses multiline SSE and ignores notifications, using the JSON text fallback', async (t) => {
