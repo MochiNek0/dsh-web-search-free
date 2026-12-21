@@ -981,17 +981,29 @@ export function apply(ctx: Context, config: RawConfig) {
       // The chain answered, but post-processing (freshness, invalid URLs,
       // de-duplication) left nothing to hand over — which is the same dead end
       // as a chain that failed outright, only visible one step later.
-      if (!fromParallel && !finalized.content?.trim() && !finalized.sources?.length && parallelReady()) {
-        try {
-          finalized = finalize(await searchParallel())
-        } catch (err) {
-          if (signal?.aborted) throw signal.reason ?? err
-          // Parallel is a bonus here, not a requirement: the empty answer the
-          // configured chain produced stands, exactly as it would without it.
+      //
+      // When the fallback the user asked for never got to run — Parallel is
+      // cooling down, or it failed in a way it can recover from — the empty
+      // answer says nothing about the query, only about this moment. Caching
+      // it would hold that dead end under the `parallelEnabled: true` key for
+      // `cacheMinutes`, long past the point where a retry would have worked.
+      let cacheable = true
+      if (!fromParallel && !finalized.content?.trim() && !finalized.sources?.length && parallelAllowed()) {
+        if (!parallelReady()) {
+          cacheable = false
+        } else {
+          try {
+            finalized = finalize(await searchParallel())
+          } catch (err) {
+            if (signal?.aborted) throw signal.reason ?? err
+            // Parallel is a bonus here, not a requirement: the empty answer the
+            // configured chain produced stands, exactly as it would without it.
+            cacheable = false
+          }
         }
       }
       const answer = { content: finalized.content ?? '', sources: finalized.sources ?? [] }
-      searchCache.set(cacheKey, answer, cacheTtl(current))
+      if (cacheable) searchCache.set(cacheKey, answer, cacheTtl(current))
       return { ...answer, sources: [...answer.sources], truncated: false }
     }
   }))

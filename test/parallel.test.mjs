@@ -202,6 +202,59 @@ test('the same chain costs the same engines with Parallel off, and answers empty
   assert.deepEqual(hosts, [tavilyHost])
 })
 
+/** Hits whose every URL is dropped by post-filtering, emptying the answer. */
+const unusableHits = () =>
+  hits('invalid.example').map((source) => ({ ...source, url: source.url.replace('https:', 'ftp:') }))
+
+test('an empty post-filtered answer is still cached when Parallel is off', async (t) => {
+  const hosts = mockFetch(t, () => Response.json({ results: unusableHits() }))
+  const search = register({ tavilyApiKey: 'tavily-test', cacheMinutes: 10 })
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual(hosts, [tavilyHost])
+})
+
+test('an empty post-filtered answer is not cached while Parallel is cooling down', async (t) => {
+  let parallelCalls = 0
+  const hosts = mockFetch(t, (host) => {
+    if (host === tavilyHost) return Response.json({ results: unusableHits() })
+    parallelCalls += 1
+    return new Response(null, { status: 429, headers: { 'Retry-After': '600' } })
+  })
+  const search = register({ tavilyApiKey: 'tavily-test', cacheMinutes: 10, keylessParallelSearch: true })
+  // Bench Parallel on an unrelated query, so the query under test is only
+  // ever answered with the cooldown already running.
+  assert.deepEqual((await search.search({ query: 'warm-up' })).sources, [])
+  hosts.length = 0
+  assert.deepEqual((await search.search({ query })).sources, [])
+  // A cached empty answer would have skipped the chain here, and gone on
+  // skipping it for `cacheMinutes` — well past the end of the cooldown.
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual(hosts, [tavilyHost, tavilyHost])
+  assert.equal(parallelCalls, 1)
+})
+
+test('an empty post-filtered answer is not cached when the Parallel fallback fails', async (t) => {
+  const hosts = mockFetch(t, (host) => host === tavilyHost
+    ? Response.json({ results: unusableHits() })
+    : new Response(null, { status: 503 }))
+  const search = register({ tavilyApiKey: 'tavily-test', cacheMinutes: 10, keylessParallelSearch: true })
+  assert.deepEqual((await search.search({ query })).sources, [])
+  // A 503 benches nothing, so the retry is worth making at once.
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual(hosts, [tavilyHost, parallelHost, tavilyHost, parallelHost])
+})
+
+test('an answer Parallel itself empties is cached like any other answer', async (t) => {
+  const hosts = mockFetch(t, (host) => host === tavilyHost
+    ? Response.json({ results: unusableHits() })
+    : mcpResponse(unusableHits()))
+  const search = register({ tavilyApiKey: 'tavily-test', cacheMinutes: 10, keylessParallelSearch: true })
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual((await search.search({ query })).sources, [])
+  assert.deepEqual(hosts, [tavilyHost, parallelHost])
+})
+
 test('Parallel opens an MCP session before the tool call and reuses it', async (t) => {
   const seen = []
   mockFetch(t, (host, init) => {
