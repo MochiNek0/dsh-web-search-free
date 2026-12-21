@@ -117,7 +117,19 @@ async function openSession(signal: AbortSignal | undefined): Promise<Session> {
     protocolVersion: typeof negotiated === 'string' && negotiated ? negotiated : PROTOCOL_VERSION,
     id: res.headers.get('mcp-session-id')?.trim() || undefined,
   };
-  discard(await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, opened, signal));
+  // A rejected notification means the session was never opened, so it must
+  // not be cached nor carry a tool call: the server would answer a handshake
+  // it never completed. Its status and Retry-After bench Parallel like any
+  // other handshake failure.
+  const notifRes = await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, opened, signal);
+  discard(notifRes);
+  if (!notifRes.ok) {
+    throw new ProviderError(
+      `Parallel notifications/initialized failed: HTTP ${notifRes.status}`,
+      notifRes.status,
+      retryAfterMs(notifRes),
+    );
+  }
   return opened;
 }
 

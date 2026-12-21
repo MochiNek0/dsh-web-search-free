@@ -356,6 +356,41 @@ test('a rate-limited handshake fails the search and benches Parallel', async (t)
   assert.deepEqual(hosts, [parallelHost])
 })
 
+test('a rejected notifications/initialized fails the handshake and keeps no session', async (t) => {
+  const original = Date.now
+  t.after(() => { Date.now = original })
+  let now = Date.parse('2026-12-21T20:00:00Z')
+  Date.now = () => now
+  const methods = []
+  let notifications = 0
+  mockFetch(t, (host, init) => {
+    const message = JSON.parse(init.body)
+    methods.push(message.method)
+    if (message.method === 'initialize') return initResponse()
+    if (message.method === 'notifications/initialized') {
+      return ++notifications === 1
+        ? new Response(null, { status: 429, headers: { 'Retry-After': '15' } })
+        : new Response(null, { status: 202 })
+    }
+    return mcpResponse(hits('parallel.example'))
+  }, { handshake: false })
+  const warnings = []
+  const search = register({ keylessParallelSearch: true }, warnings)
+
+  // The tool call never runs on a session the server refused to open…
+  await assert.rejects(search.search({ query }), /Parallel notifications\/initialized failed: HTTP 429/)
+  assert.deepEqual(methods, ['initialize', 'notifications/initialized'])
+  assert.ok(warnings.some((line) => line.includes('Benched for 15 s')), warnings.join('\n'))
+
+  // …and the half-open session is not kept, so the next search handshakes again.
+  now += 15_000
+  assert.equal((await search.search({ query })).sources.length, 3)
+  assert.deepEqual(methods, [
+    'initialize', 'notifications/initialized',
+    'initialize', 'notifications/initialized', 'tools/call',
+  ])
+})
+
 test('Parallel alone parses multiline SSE and ignores notifications, using the JSON text fallback', async (t) => {
   const hosts = mockFetch(t, () => {
     const payload = JSON.stringify({ results: [
