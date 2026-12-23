@@ -4,7 +4,7 @@
  * failure will keep failing for a while, a network blip or 5xx will not.
  */
 export class ProviderError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, readonly retryAfterMs?: number) {
     super(message);
     this.name = 'ProviderError';
   }

@@ -293,6 +293,7 @@ const ADVANCED: AdvancedField[] = [
     options: ["basic", "advanced"],
     def: "basic",
   },
+  { field: "keylessParallelSearch", kind: "toggle", def: false },
   {
     field: "fetchSource",
     kind: "select",
@@ -426,6 +427,7 @@ const zh = {
   /** Joins the engine names in `error.clear`; zh uses the enumeration comma. */
   "list.separator": "、",
   "summary.configured": "{count} 个引擎已配置",
+  "summary.parallelOnly": "已开启 Parallel 搜索兜底",
   "summary.none": "尚未配置任何引擎",
   /** The card's own name, as it appears in the Plugins list. */
   "header.title": "免费网页搜索",
@@ -534,6 +536,9 @@ const zh = {
   "adv.tavilySearchDepth.hint": "advanced 结果更相关，但每次消耗 2 credits。",
   "opt.tavilySearchDepth.basic": "basic（1 credit）",
   "opt.tavilySearchDepth.advanced": "advanced（2 credits）",
+  "adv.keylessParallelSearch": "Parallel 免 Key 搜索兜底",
+  "adv.keylessParallelSearch.hint":
+    "其他引擎都没有可用结果时，才将查询发给 Parallel。未配置其他引擎时，每次未命中缓存的查询都会发给 Parallel。免费，有速率限制。请勿发送敏感查询。",
   "adv.fetchSource": "web_fetch 抓取来源",
   "adv.fetchSource.hint":
     "providers：用填了 Key 的引擎按顺序抓取，再按开关决定是否用无 Key Jina，最后退回 dsh 自带的本地抓取。dsh：直接用 dsh 自带的本地抓取（免费、URL 不发给第三方，但不渲染 JS，部分站点会被拦）。",
@@ -604,6 +609,7 @@ const en: Record<keyof typeof zh, string> = {
   "error.clear": "Could not clear: {names}. Please try again.",
   "list.separator": ", ",
   "summary.configured": "{count} engine(s) configured",
+  "summary.parallelOnly": "Parallel search fallback enabled",
   "summary.none": "No engine configured yet",
   "header.title": "Web Search Free",
   "header.subtitle": "Multi-engine automatic fallback · {summary}",
@@ -711,6 +717,9 @@ const en: Record<keyof typeof zh, string> = {
     "Advanced returns more relevant results but costs 2 credits per search.",
   "opt.tavilySearchDepth.basic": "basic (1 credit)",
   "opt.tavilySearchDepth.advanced": "advanced (2 credits)",
+  "adv.keylessParallelSearch": "Keyless Parallel search fallback",
+  "adv.keylessParallelSearch.hint":
+    "Sends the query to Parallel if other engines return no usable results. With no other engines configured, every uncached query goes to Parallel. Free and rate-limited. Avoid sensitive queries.",
   "adv.fetchSource": "web_fetch source",
   "adv.fetchSource.hint":
     "providers: keyed engines fetch in call order, then keyless Jina when enabled, then dsh's local fetcher. dsh: always use dsh's local fetcher (free, the URL goes to no third party, but no JS rendering, and some sites block it).",
@@ -1189,8 +1198,7 @@ function PanelPage({ scope, locale }: { scope: any; locale?: any }) {
   const count = PROVIDERS.filter((p) =>
     isConfigured(p.field, snapshot, {}),
   ).length;
-  const summary =
-    count > 0 ? t("summary.configured", { count }) : t("summary.none");
+  const summary = searchSummary(t, count, snapshot.value?.keylessParallelSearch === true);
   return React.createElement(
     "div",
     {
@@ -1316,9 +1324,9 @@ function QuickEntryButton({ scope, locale }: { scope: any; locale?: any }) {
   const count = PROVIDERS.filter((p) =>
     isConfigured(p.field, snapshot, {}),
   ).length;
-  const summary =
-    count > 0 ? t("summary.configured", { count }) : t("summary.none");
-  const needsSetup = snapshot.status === "ready" && count === 0;
+  const parallelEnabled = snapshot.value?.keylessParallelSearch === true;
+  const summary = searchSummary(t, count, parallelEnabled);
+  const needsSetup = snapshot.status === "ready" && count === 0 && !parallelEnabled;
 
   const button = pref.visible
     ? React.createElement(
@@ -1542,6 +1550,11 @@ type Snapshot = {
   user?: unknown;
   writable?: boolean;
 };
+
+function searchSummary(t: Translate, count: number, parallelEnabled: boolean): string {
+  if (count > 0) return t("summary.configured", { count });
+  return t(parallelEnabled ? "summary.parallelOnly" : "summary.none");
+}
 
 /**
  * A provider field is "configured" if either a draft holds a non-empty value or
@@ -2623,7 +2636,7 @@ function WebSearchFreeCard({
                   border: "1px dashed var(--dsw-alias-border-l2)",
                 },
               },
-              t("chain.empty"),
+              t(snapshot.value?.keylessParallelSearch === true ? "summary.parallelOnly" : "chain.empty"),
             ),
       ),
     );
@@ -3298,10 +3311,7 @@ function WebSearchFreeCard({
 
   // Collapsed summary: how many engines are configured, surfaced on the
   // header so the user can see at a glance whether the plugin is ready.
-  const summary =
-    configuredCount > 0
-      ? t("summary.configured", { count: configuredCount })
-      : t("summary.none");
+  const summary = searchSummary(t, configuredCount, snapshot.value?.keylessParallelSearch === true);
 
   // The one-liner the Plugins page places under the title it drew itself.
   if (view === "summary") return text(t("header.subtitle", { summary }));

@@ -110,7 +110,7 @@ dsh plugin --profile web add .
 3. 顶部开关 **「启用 web_fetch」**：关闭后模型调用 `web_fetch` 会收到明确的错误。
 4. 点 **保存**，下一次搜索即生效，无需重启。
 
-至少要配一个引擎，否则搜索报 `No web search providers configured.`
+至少配置一个引擎，或在「高级设置」里开启「Parallel 免 Key 搜索兜底」并保存。
 
 卡片还提供（宿主未提供插件路由时自动隐藏）：
 
@@ -132,6 +132,7 @@ dsh plugin --profile web add .
 | 优先域名        | `preferredDomains`    | 每行一个，这些域名的结果排到最前                                                                                                       |
 | 摘要长度        | `snippetLength`       | 100–1000，默认 300；优先截取查询词附近的片段                                                                                       |
 | Tavily 搜索深度 | `tavilySearchDepth`   | `basic`（默认，1 credit）/ `advanced`（2 credits）                                                                                     |
+| Parallel 搜索兜底 | `keylessParallelSearch` | 默认关闭。已配置的引擎都没有可用结果时，尝试一次免 Key 搜索。 |
 | 抓取来源        | `fetchSource`         | `providers`（默认）：有 Key 的引擎 → 开启时无 Key Jina → dsh 本地抓取；`dsh`：只用 dsh 本地抓取（免费、不经第三方，但不渲染 JS）             |
 | 无 Key 抓取兜底 | `keylessJinaFetch`    | 默认开启，有 Key 的抓取都失败时用无 Key 的 Jina Reader（20 次/分钟，URL 会发给 Jina）                                                  |
 | 缓存时长        | `cacheMinutes`        | 0–60 分钟，默认 10；相同请求直接返回缓存，不耗额度。0 为关闭                                                                           |
@@ -139,6 +140,10 @@ dsh plugin --profile web add .
 每次 (引擎, Key) 尝试单独限时（搜索 10 秒、抓取 20 秒）。返回 401/402/403/429 或提示额度用尽的 Key 会暂时排到链尾（429 为 2 分钟，其余 30 分钟）。全部失败时，报错会列出每次尝试的原因（Key 已打码）。
 
 所有搜索策略都会经过统一后处理：校验 HTTP(S) URL、规范化去重、再次屏蔽域名、丢弃超出时间范围的结果，并截断到请求的结果数。结果保持引擎（或 merge 融合后）的排序，只把优先域名提到最前。日期会统一为 ISO-8601，`5 days ago`、`3天前`、`昨天` 等相对时间会在收到响应时换算，百度的时间按北京时间解析。
+
+开启 Parallel 搜索兜底后，`fallback`、`race` 和 `merge` 都会先走原有流程，只在没有可用结果时尝试 Parallel。只要已有结果可用，即使偏弱也直接保留。未配置其他引擎时可单独使用。免 Key 通道免费、有速率限制，429 会按 `Retry-After` 暂停尝试，最长 30 分钟。该通道使用 Parallel 的默认地区和语言，屏蔽域名和时间范围仍由宿主过滤。
+
+使用兜底时，dsh 主机会把搜索词发到 `mcp.parallel.ai`，并附带用于标识本插件的固定 User-Agent。Parallel 会收到主机的出口 IP。请勿将敏感查询发送给此服务。政策说明参见 [Parallel 隐私政策](https://parallel.ai/privacy-policy)和[服务条款](https://parallel.ai/customer-terms)。
 
 ### 质量优先配置示例
 
