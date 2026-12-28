@@ -46,7 +46,7 @@ export const anysearchProvider: WebSearchProvider = {
       });
     let res = await post(true);
     if ((zone || language) && isParamRejection(res)) res = await post(false);
-    assertOk(res, 'AnySearch search');
+    await assertOk(res, 'AnySearch search');
     const data = await res.json();
     if (typeof data?.code !== 'number' || data.code !== 0) {
       const msg = typeof data?.message === 'string' && data.message.length > 0 ? data.message : `code=${data?.code}`;
@@ -89,7 +89,7 @@ export const anysearchProvider: WebSearchProvider = {
       body: JSON.stringify({ url }),
       signal,
     });
-    assertOk(res, 'AnySearch extract');
+    await assertOk(res, 'AnySearch extract');
     const data = await res.json();
     if (typeof data?.code !== 'number' || data.code !== 0) {
       const msg = typeof data?.message === 'string' && data.message.length > 0 ? data.message : `code=${data?.code}`;

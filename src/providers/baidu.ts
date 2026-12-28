@@ -53,7 +53,7 @@ export const baiduProvider: WebSearchProvider = {
       }),
       signal,
     });
-    assertOk(res, 'Baidu search');
+    await assertOk(res, 'Baidu search');
     const data = await res.json();
     if (data?.code !== undefined && data.code !== 0 && data.code !== '0') {
       const msg = typeof data?.message === 'string' && data.message.length > 0 ? data.message : `code=${data.code}`;

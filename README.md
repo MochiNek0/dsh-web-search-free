@@ -2,7 +2,7 @@
 
 中文 | [English](https://github.com/MochiNek0/dsh-web-search-free/blob/main/README.en.md)
 
-[DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) 的免费 Web Search / 网页抓取插件。它把 dsh 默认的 `deepseek-official` 通道换成**多引擎 + 自动 fallback**：按你排的顺序依次尝试已填 Key 的引擎，失败或额度用尽就换下一个；同一引擎可填多个 Key（每行一个），按序轮换。
+[DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness) 的免费 Web Search / 网页抓取插件。它把 dsh 默认的 `deepseek-official` 通道换成**多引擎 + 自动 fallback**：按你排的顺序依次尝试已填 Key 的引擎，失败或额度用尽就换下一个；同一引擎可添加多个 Key，前一个失败或额度用尽时换下一个。
 
 - **不烧模型 token**：直接调各引擎的检索端点，不经过任何 LLM。
 - **装上即接管，卸载即回落**：以 dsh bundle 层安装，无需手改 profile。
@@ -53,7 +53,7 @@
 - **Jina**：`s.jina.ai` 每次扣 1 万 token，约够 1,000 次搜索，用完不重置。
 - **Exa**：余额不清零，约 1,400 次基础搜索。
 - **TinyFish**：免费层 Search 30 次/分钟、Fetch 150 URL/分钟。
-- **SearXNG**：「Key」框填实例地址（如 `https://searx.example.com`），每行一个。实例需在 `settings.yml` 的 `search.formats` 里加上 `json`，否则返回 403。
+- **SearXNG**：「Key」框填实例地址（如 `https://searx.example.com`），可添加多个。实例需在 `settings.yml` 的 `search.formats` 里加上 `json`，否则返回 403。
 - **百度千帆**：Key 在百度智能云 API Key（V2）页面创建，旧版 AK/SK 不可用。只搜中文网页。
 - **火山引擎**：Key 来自联网搜索控制台的「API Key 管理」，火山方舟（Ark）的 Key 不可用。每月 1 日重置，只搜中文网页。
 
@@ -105,7 +105,7 @@ dsh plugin --profile web add .
 - **侧栏的「免费网页搜索」图标**（≥ 0.2.2-rc.2）：点开就是整页表单；不喜欢可以把鼠标移到图标行上点图钉取消固定（仅本次运行有效，重启 dsh 会恢复）。想长期隐藏，在表单顶部（「web_fetch」开关下方）关掉「在左侧栏显示入口」并保存（即配置项 `showSidebarPanel: false`，写入 profile 的 `cordis.patch.yml`），入口会改到「设置」里。
 - **会话顶栏的地球图标**：点开即是「快速配置」弹窗；还没配任何引擎时图标上有一个小圆点。不想要可以在「高级设置」底部关掉「在会话顶栏显示快捷入口」（只影响当前浏览器）。
 
-1. **点击引擎行**展开，粘贴 Key（每行一个）；行内「获取 API Key ↗」直达申请页。
+1. **点击引擎行**展开，粘贴 Key 后按回车添加；可添加多个（一次粘贴多行也行），用 `↑` 调整先后，单独显示或移除。行内「获取 API Key ↗」直达申请页。
 2. **拖动 `⋮⋮` 手柄**调整「调用顺序」：靠前的先调，失败按序 fallback。
 3. 顶部开关 **「启用 web_fetch」**：关闭后模型调用 `web_fetch` 会收到明确的错误。
 4. 点 **保存**，下一次搜索即生效，无需重启。
@@ -137,7 +137,7 @@ dsh plugin --profile web add .
 | 无 Key 抓取兜底 | `keylessJinaFetch`    | 默认开启，有 Key 的抓取都失败时用无 Key 的 Jina Reader（20 次/分钟，URL 会发给 Jina）                                                  |
 | 缓存时长        | `cacheMinutes`        | 0–60 分钟，默认 10；相同请求直接返回缓存，不耗额度。0 为关闭                                                                           |
 
-每次 (引擎, Key) 尝试单独限时（搜索 10 秒、抓取 20 秒）。返回 401/402/403/429 或提示额度用尽的 Key 会暂时排到链尾（429 为 2 分钟，其余 30 分钟）。全部失败时，报错会列出每次尝试的原因（Key 已打码）。
+每次 (引擎, Key) 尝试单独限时（搜索 10 秒、抓取 20 秒）。返回 401/402/403/429（及 Tavily 的 432/433）或提示额度用尽的 Key 会暂时排到链尾（429 优先按 `Retry-After`，最长 30 分钟，未提供时为 2 分钟；其余 30 分钟）。只是某个网页抓取失败时不会冷却 Key。全部失败时，报错会列出每次尝试的原因（Key 已打码）。
 
 所有搜索策略都会经过统一后处理：校验 HTTP(S) URL、规范化去重、再次屏蔽域名、丢弃超出时间范围的结果，并截断到请求的结果数。结果保持引擎（或 merge 融合后）的排序，只把优先域名提到最前。日期会统一为 ISO-8601，`5 days ago`、`3天前`、`昨天` 等相对时间会在收到响应时换算，百度的时间按北京时间解析。
 
@@ -174,7 +174,7 @@ dsh plugin --profile web add .
     searchStrategy: merge
 ```
 
-字段名见 `src/index.ts` 的 `Config`：`<引擎>ApiKey`（多个 Key 用多行字符串）、`enableFetch`、`providerOrder` 以及上表字段。改完重启 dsh 生效。dsh ≥ 0.1.7 的卡片也写这个文件，保存时会覆盖同名字段。
+字段名见 `src/index.ts` 的 `Config`：`<引擎>ApiKey`（单个 Key 写字符串，多个 Key 写 YAML 列表；1.11.1 及更早的多行字符串仍可读取，下次在卡片里保存时会转成列表）、`enableFetch`、`providerOrder` 以及上表字段。改完重启 dsh 生效。dsh ≥ 0.1.7 的卡片也写这个文件，保存时会覆盖同名字段。
 
 ### 升级到 dsh 0.1.7 后 Key 不见了
 

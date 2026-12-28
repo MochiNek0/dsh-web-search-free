@@ -21,7 +21,7 @@ export const jinaProvider: WebSearchProvider = {
       },
       signal,
     });
-    assertOk(res, 'Jina search');
+    await assertOk(res, 'Jina search');
 
     // s.jina.ai JSON mode has shipped both as a bare array and wrapped as
     // { code, status, data: [...] }; accept either so a future API revision
@@ -76,7 +76,7 @@ export const jinaProvider: WebSearchProvider = {
       },
       signal,
     });
-    assertOk(res, 'Jina fetch');
+    await assertOk(res, 'Jina fetch');
     const text = await res.text();
     if (text.trim() === '') throw new ProviderError('Jina fetch returned no content.');
     // Jina Reader returns the full decoded page unless an `x-max-tokens` budget

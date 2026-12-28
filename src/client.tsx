@@ -48,6 +48,8 @@ type ProviderMeta = {
   caps: { search: true; fetch?: true };
   placeholder?: TKey;
   signupLabel?: TKey;
+  /** The "keys" are addresses, not secrets: show them in full. */
+  keysAreUrls?: true;
 };
 
 const PROVIDERS: ProviderMeta[] = [
@@ -66,6 +68,7 @@ const PROVIDERS: ProviderMeta[] = [
     caps: { search: true },
     placeholder: "row.placeholder.searxng",
     signupLabel: "row.signup.searxng",
+    keysAreUrls: true,
   },
   {
     key: "anysearch",
@@ -148,15 +151,40 @@ const PROVIDERS: ProviderMeta[] = [
 const DEFAULT_ORDER = PROVIDERS.map((p) => p.key);
 const byKey = (key: string) => PROVIDERS.find((p) => p.key === key)!;
 
-/** Split a multi-key field into trimmed, non-empty lines. */
-const parseKeys = (raw: string): string[] =>
+/** Split a multi-line field into trimmed, non-empty lines. */
+const parseLines = (raw: string): string[] =>
   (raw || "")
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
 
-/** Canonical storage form: one key per line, no blanks, trimmed. */
-const normalizeKeys = (raw: string): string => parseKeys(raw).join("\n");
+/**
+ * The keys in a stored key field: a string for one key, a list for several, or
+ * the newline-separated string versions up to 1.11.1 wrote. Same rules as the
+ * Host half's `parseKeyField`.
+ */
+const parseKeyField = (raw: unknown): string[] =>
+  Array.from(
+    new Set(
+      (Array.isArray(raw) ? raw : [raw]).flatMap((item) =>
+        typeof item === "string" ? parseLines(item) : [],
+      ),
+    ),
+  );
+
+/** What is written for a list of keys; no keys means the field is unset. */
+const toKeyField = (keys: string[]): string | string[] =>
+  keys.length === 1 ? keys[0] : keys;
+
+/** Keys typed or pasted into the add box. No key contains whitespace. */
+const splitInput = (raw: string): string[] => raw.split(/\s+/).filter(Boolean);
+
+/** Short form that identifies a key without showing it, like the Host half's `maskKey`. */
+const maskKey = (key: string): string =>
+  key.length <= 8 ? "••••••••" : `${key.slice(0, 4)}••••••${key.slice(-3)}`;
+
+const sameKeys = (a: string[], b: string[]): boolean =>
+  a.length === b.length && a.every((key, i) => key === b[i]);
 
 /**
  * The Host half's card routes (`STATS_ROUTE` / `TEST_ROUTE` in src/index.ts),
@@ -354,7 +382,7 @@ const PRESETS: { id: string; patch: Record<string, unknown> }[] = [
 /**
  * Bring a draft into the stored shape: numbers clamped to their range (an
  * emptied number box falls back to the default), domain lists normalized to
- * one trimmed entry per line, like the key fields.
+ * one trimmed entry per line.
  */
 const coerceAdvanced = (spec: AdvancedField, raw: unknown): unknown => {
   if (spec.kind === "number") {
@@ -362,7 +390,7 @@ const coerceAdvanced = (spec: AdvancedField, raw: unknown): unknown => {
     if (raw === "" || !Number.isFinite(n)) return spec.def;
     return Math.min(spec.max, Math.max(spec.min, n));
   }
-  if (spec.kind === "domains") return normalizeKeys(String(raw ?? ""));
+  if (spec.kind === "domains") return parseLines(String(raw ?? "")).join("\n");
   return raw;
 };
 
@@ -390,7 +418,7 @@ const zh = {
   "route.body":
     "dsh 的 web 路由现在指向 {list}，所以搜索不会经过这里配置的引擎。通常是 profile 的 cordis.patch.yml 里已有一条 `- id: web`（打开过 dsh「启用新版 Web 搜索 API」开关就会写入），它排在插件之后、整段覆盖了插件的设置。把那条 web 条目的 searchProvider / fetchProvider 改成 web-search-free（或整条删掉），保存后点「刷新」确认。",
   intro:
-    "填了 Key 的引擎进入「调用顺序」：排在前面的优先调用，失败则 fallback 到下一个，拖 ⋮⋮ 可改顺序。每个引擎可填多个 Key（每行一个），同一引擎内也按顺序轮换。",
+    "填了 Key 的引擎进入「调用顺序」：排在前面的优先调用，失败则 fallback 到下一个，拖 ⋮⋮ 可改顺序。每个引擎可添加多个 Key，前一个失败或额度用尽时自动换下一个。",
   "fetch.label": "启用 web_fetch（URL 抓取）",
   "fetch.on":
     "已开启：模型可调用 web_fetch，抓取来源见「高级设置」里的「web_fetch 抓取来源」。",
@@ -398,16 +426,23 @@ const zh = {
     "已关闭：模型调用 web_fetch 时会收到明确的错误提示（web_fetch 由 dsh 统一挂载，不再从工具表移除）。切换即时生效，无需重启。",
   "caps.searchFetch": "搜索 · 抓取",
   "caps.searchOnly": "仅搜索",
-  "row.rotating": "{count} 个 Key · 按顺序轮换",
+  "row.rotating": "{count} 个 Key",
   "row.cleared": "已清空 · 保存后移出调用链",
   "row.joining": "{count} 个 Key · 保存后加入调用链",
   "row.unconfigured": "未配置",
   "row.hint": "点击填入 Key 启用",
   "row.dragTitle": "拖动调整调用顺序",
-  "row.placeholder": "每行一个 API Key，支持多 Key 轮换",
+  "row.placeholder": "粘贴 API Key，按回车添加",
   "row.signup": "获取 API Key ↗",
   "row.placeholder.searxng":
-    "每行一个实例地址，例如 https://searx.example.com（实例需在 settings.yml 的 search.formats 里开启 json）",
+    "实例地址，例如 https://searx.example.com（需开启 json 格式）",
+  "keys.add": "添加",
+  "keys.show": "显示",
+  "keys.hide": "隐藏",
+  "keys.up": "上移，优先使用",
+  "keys.remove": "移除",
+  "keys.duplicate": "已在列表中，不会重复添加。",
+  "keys.order": "从上到下依次使用：前一个失败或额度用尽时换下一个。",
   "row.signup.searxng": "部署说明 ↗",
   "chain.label": "调用顺序",
   "chain.labelCount": "调用顺序 · {count} 个引擎（拖 ⋮⋮ 排序）",
@@ -459,9 +494,9 @@ const zh = {
   "test.button": "测试 Key",
   "test.busy": "测试中…",
   "test.title":
-    "用框里的 Key 各做一次小搜索（没保存也能测），每个 Key 消耗一次搜索额度",
-  "test.ok": "✓ {key} · {count} 条结果 · {ms} ms",
-  "test.fail": "✗ {key} · {error}",
+    "用列表里的 Key 各做一次小搜索（没保存也能测），每个 Key 消耗一次搜索额度",
+  "test.ok": "✓ {count} 条结果 · {ms} ms",
+  "test.fail": "✗ {error}",
   "test.error": "测试失败：{error}",
   "stats.label": "用量统计（本次启动以来）",
   "stats.refresh": "刷新",
@@ -573,7 +608,7 @@ const en: Record<keyof typeof zh, string> = {
   "route.body":
     "dsh routes web traffic to {list}, so searches never reach the engines configured here. Usually the profile's cordis.patch.yml already has a `- id: web` entry (dsh's \"new Web Search API\" switch writes one); it is applied after this plugin and replaces its settings wholesale. Point that entry's searchProvider / fetchProvider at web-search-free (or delete it), then press Refresh to confirm.",
   intro:
-    "Engines with a key join the call order: the first one is tried first, and a failure falls back to the next. Drag ⋮⋮ to reorder. Each engine takes several keys (one per line), rotated in order too.",
+    "Engines with a key join the call order: the first one is tried first, and a failure falls back to the next. Drag ⋮⋮ to reorder. Each engine takes several keys: when one fails or runs out of quota, the next is used.",
   "fetch.label": "Enable web_fetch (URL fetching)",
   "fetch.on":
     "On: the model can call web_fetch; where pages are fetched from is set by \"web_fetch source\" under Advanced.",
@@ -581,16 +616,23 @@ const en: Record<keyof typeof zh, string> = {
     "Off: calling web_fetch returns a clear error instead of fetching (the tool stays mounted by dsh). Takes effect immediately, no restart.",
   "caps.searchFetch": "Search · Fetch",
   "caps.searchOnly": "Search only",
-  "row.rotating": "{count} key(s) · rotated in order",
+  "row.rotating": "{count} key(s)",
   "row.cleared": "Cleared · leaves the call order on save",
   "row.joining": "{count} key(s) · joins the call order on save",
   "row.unconfigured": "Not configured",
   "row.hint": "Click to add a key",
   "row.dragTitle": "Drag to change the call order",
-  "row.placeholder": "One API key per line, rotated across keys",
+  "row.placeholder": "Paste an API key, press Enter to add",
   "row.signup": "Get an API key ↗",
   "row.placeholder.searxng":
-    "One instance URL per line, e.g. https://searx.example.com (the instance must enable json under search.formats in settings.yml)",
+    "Instance URL, e.g. https://searx.example.com (json format must be enabled)",
+  "keys.add": "Add",
+  "keys.show": "Show",
+  "keys.hide": "Hide",
+  "keys.up": "Move up, use earlier",
+  "keys.remove": "Remove",
+  "keys.duplicate": "Already in the list; it will not be added twice.",
+  "keys.order": "Used top to bottom: when one fails or runs out of quota, the next is used.",
   "row.signup.searxng": "Setup guide ↗",
   "chain.label": "Call order",
   "chain.labelCount": "Call order · {count} engine(s) (drag ⋮⋮ to sort)",
@@ -639,8 +681,8 @@ const en: Record<keyof typeof zh, string> = {
   "test.busy": "Testing…",
   "test.title":
     "Run one small search with each key in the box (saved or not); each key uses one search of quota",
-  "test.ok": "✓ {key} · {count} results · {ms} ms",
-  "test.fail": "✗ {key} · {error}",
+  "test.ok": "✓ {count} results · {ms} ms",
+  "test.fail": "✗ {error}",
   "test.error": "Test failed: {error}",
   "stats.label": "Usage (since start)",
   "stats.refresh": "Refresh",
@@ -1196,7 +1238,7 @@ function PanelPage({ scope, locale }: { scope: any; locale?: any }) {
     () => scope.getSnapshot(),
   );
   const count = PROVIDERS.filter((p) =>
-    isConfigured(p.field, snapshot, {}),
+    isConfigured(p.field, snapshot),
   ).length;
   const summary = searchSummary(t, count, snapshot.value?.keylessParallelSearch === true);
   return React.createElement(
@@ -1322,7 +1364,7 @@ function QuickEntryButton({ scope, locale }: { scope: any; locale?: any }) {
   }, [open]);
 
   const count = PROVIDERS.filter((p) =>
-    isConfigured(p.field, snapshot, {}),
+    isConfigured(p.field, snapshot),
   ).length;
   const parallelEnabled = snapshot.value?.keylessParallelSearch === true;
   const summary = searchSummary(t, count, parallelEnabled);
@@ -1524,19 +1566,19 @@ function QuickEntryButton({ scope, locale }: { scope: any; locale?: any }) {
 type Snapshot = {
   status: "loading" | "ready" | "unavailable";
   value?: {
-    jinaApiKey?: string;
-    exaApiKey?: string;
-    tavilyApiKey?: string;
-    firecrawlApiKey?: string;
-    braveApiKey?: string;
-    anysearchApiKey?: string;
-    tinyfishApiKey?: string;
-    serpapiApiKey?: string;
-    serpingapiApiKey?: string;
-    keenableApiKey?: string;
-    searxngApiKey?: string;
-    baiduApiKey?: string;
-    volcengineApiKey?: string;
+    jinaApiKey?: string | string[];
+    exaApiKey?: string | string[];
+    tavilyApiKey?: string | string[];
+    firecrawlApiKey?: string | string[];
+    braveApiKey?: string | string[];
+    anysearchApiKey?: string | string[];
+    tinyfishApiKey?: string | string[];
+    serpapiApiKey?: string | string[];
+    serpingapiApiKey?: string | string[];
+    keenableApiKey?: string | string[];
+    searxngApiKey?: string | string[];
+    baiduApiKey?: string | string[];
+    volcengineApiKey?: string | string[];
     enableFetch?: boolean;
     providerOrder?: string[];
     /** The {@link ADVANCED} fields, read through `storedAdvanced`. */
@@ -1557,21 +1599,13 @@ function searchSummary(t: Translate, count: number, parallelEnabled: boolean): s
 }
 
 /**
- * A provider field is "configured" if either a draft holds a non-empty value or
- * the resolved value does. Centralizing this keeps the collapsed summary count
- * and the per-row badge on the same page about what counts as active.
+ * Whether a provider field has a saved key. The card itself counts its unsaved
+ * edits too, through `editedKeys`.
  */
 const isConfigured = (
   field: string,
   snapshot: Snapshot,
-  drafts: Record<string, string>,
-): boolean => {
-  const draft = drafts[field];
-  if (draft !== undefined) return parseKeys(draft).length > 0;
-  const stored =
-    snapshot.value?.[field as keyof NonNullable<Snapshot["value"]>];
-  return typeof stored === "string" && parseKeys(stored).length > 0;
-};
+): boolean => parseKeyField(snapshot.value?.[field]).length > 0;
 
 /**
  * `view` is the owner share of the dsh >= 0.1.6 configuration slots: `'page'`
@@ -1668,7 +1702,13 @@ function WebSearchFreeCard({
   const [expandedRows, setExpandedRows] = React.useState<
     Record<string, boolean>
   >({});
-  const [keyDrafts, setKeyDrafts] = React.useState<Record<string, string>>({});
+  // An engine's edited key list, and the text still in its add box. The text
+  // counts as part of the edit (see `editedKeys`), so pasting a key and going
+  // straight to Save works without pressing Add first.
+  const [keyDrafts, setKeyDrafts] = React.useState<Record<string, string[]>>(
+    {},
+  );
+  const [keyInputs, setKeyInputs] = React.useState<Record<string, string>>({});
   const [orderDraft, setOrderDraft] = React.useState<string[] | null>(null);
   const [enableFetchDraft, setEnableFetchDraft] = React.useState<
     boolean | null
@@ -1691,13 +1731,14 @@ function WebSearchFreeCard({
   const [checkingUpdate, setCheckingUpdate] = React.useState(false);
   const [testing, setTesting] = React.useState<Record<string, boolean>>({});
   const [tests, setTests] = React.useState<
-    Record<string, KeyTest[] | string>
+    // Outcome by raw key, or one message when the whole request failed.
+    Record<string, Record<string, KeyTest> | string>
   >({});
   const [dragKey, setDragKey] = React.useState<string | null>(null);
   const [dropTarget, setDropTarget] = React.useState<string | null>(null);
   // Which row, if any, has its drag armed. Rows are NOT permanently
   // `draggable`: with the flag hard-on, dragging to select text inside a row's
-  // textarea starts a row drag instead, so keys cannot be edited with a mouse.
+  // key box starts a row drag instead, so keys cannot be edited with a mouse.
   // Pressing the ⋮⋮ handle arms the row for the drag that immediately follows.
   const [dragArmed, setDragArmed] = React.useState<string | null>(null);
   // `null` = follow the default: collapsed once something is in the chain,
@@ -1748,19 +1789,29 @@ function WebSearchFreeCard({
   const testKeys = async (provider: ProviderMeta) => {
     setTesting((s) => ({ ...s, [provider.key]: true }));
     try {
-      // Test what is in the box: a key being typed in is exactly the one the
-      // user wants checked before saving. An untouched box sends nothing and
-      // the Host tests the stored keys.
-      const draft = keyDrafts[provider.field];
+      // Test what is on screen: a key just typed in is exactly the one the
+      // user wants checked before saving. Outcomes come back in request order.
+      const keys = editedKeys(provider.field);
+      // Text still in the add box joins the list, so its outcome has a row.
+      if (keyInputs[provider.field]) {
+        setKeyDrafts((d) => ({ ...d, [provider.field]: keys }));
+        setKeyInputs((d) => ({ ...d, [provider.field]: "" }));
+      }
       const body = await callRoute(TEST_PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           engine: provider.key,
-          ...(draft !== undefined ? { keys: parseKeys(draft) } : {}),
+          keys,
         }),
       });
-      setTests((s) => ({ ...s, [provider.key]: body.results ?? [] }));
+      const results: KeyTest[] = body.results ?? [];
+      setTests((s) => ({
+        ...s,
+        [provider.key]: Object.fromEntries(
+          results.map((result, i) => [keys[i], result]),
+        ),
+      }));
       if (statsOpen) void loadStats();
     } catch (err: any) {
       if (err instanceof RoutesUnavailable) setRoutesOk(false);
@@ -1780,10 +1831,19 @@ function WebSearchFreeCard({
     return () => window.clearTimeout(timer);
   }, [armed]);
 
-  const storedKey = (field: string) => {
-    const value =
-      snapshot.value?.[field as keyof NonNullable<Snapshot["value"]>];
-    return typeof value === "string" ? value : "";
+  const storedKeys = (field: string): string[] =>
+    parseKeyField(snapshot.value?.[field]);
+  /** The list as drawn: saved keys with the user's unsaved adds and removals. */
+  const listedKeys = (field: string): string[] =>
+    keyDrafts[field] ?? storedKeys(field);
+  /** What Save would write: the list plus whatever is still in the add box. */
+  const editedKeys = (field: string): string[] =>
+    Array.from(
+      new Set([...listedKeys(field), ...splitInput(keyInputs[field] ?? "")]),
+    );
+  const keyTests = (engine: string): Record<string, KeyTest> => {
+    const outcome = tests[engine];
+    return typeof outcome === "object" ? outcome : {};
   };
   // A stored order was written against the provider set of its day, so it is a
   // subset, not the whole list — an engine added afterwards is simply absent
@@ -1819,9 +1879,7 @@ function WebSearchFreeCard({
   );
 
   const keyDirty = PROVIDERS.filter(
-    (p) =>
-      p.field in keyDrafts &&
-      normalizeKeys(keyDrafts[p.field]) !== normalizeKeys(storedKey(p.field)),
+    (p) => !sameKeys(editedKeys(p.field), storedKeys(p.field)),
   );
   const orderDirty =
     orderDraft !== null &&
@@ -1840,8 +1898,8 @@ function WebSearchFreeCard({
     typeof snapshot.user === "object" && snapshot.user !== null
       ? (snapshot.user as Record<string, unknown>)
       : {};
-  const configuredCount = PROVIDERS.filter((p) =>
-    isConfigured(p.field, snapshot, keyDrafts),
+  const configuredCount = PROVIDERS.filter(
+    (p) => editedKeys(p.field).length > 0,
   ).length;
   const configured = Object.keys(userLayer).length > 0;
 
@@ -1851,13 +1909,16 @@ function WebSearchFreeCard({
   const save = async () => {
     setSaving(true);
     setFailed("");
-    const pending = keyDirty.map((p) => ({
-      field: p.field,
-      value: normalizeKeys(keyDrafts[p.field]),
-    }));
-    for (const { field, value } of pending) {
-      if (value === "") await scope.unset(field);
-      else await scope.set(field, value);
+    // Besides the edits, rewrite fields still in the old newline-separated form.
+    const pending = PROVIDERS.filter((p) => {
+      const stored = snapshot.value?.[p.field];
+      const legacy =
+        typeof stored === "string" && storedKeys(p.field).length > 1;
+      return legacy || keyDirty.includes(p);
+    }).map((p) => ({ field: p.field, keys: editedKeys(p.field) }));
+    for (const { field, keys } of pending) {
+      if (keys.length === 0) await scope.unset(field);
+      else await scope.set(field, toKeyField(keys));
     }
     if (orderDirty && orderDraft !== null)
       await scope.set("providerOrder", orderDraft);
@@ -1878,10 +1939,7 @@ function WebSearchFreeCard({
     // so the Host's readback is the only authority on what actually landed.
     const after = scope.getSnapshot();
     const rejectedKeys = pending.filter(
-      ({ field, value }) =>
-        (after.value?.[
-          field as keyof NonNullable<Snapshot["value"]> as string
-        ] ?? "") !== value,
+      ({ field, keys }) => !sameKeys(parseKeyField(after.value?.[field]), keys),
     );
     const orderLanded =
       JSON.stringify(after.value?.providerOrder ?? DEFAULT_ORDER) ===
@@ -1891,9 +1949,10 @@ function WebSearchFreeCard({
       (enableFetchDraft ?? storedEnableFetch());
     setKeyDrafts(
       Object.fromEntries(
-        rejectedKeys.map(({ field, value }) => [field, value]),
+        rejectedKeys.map(({ field, keys }) => [field, keys]),
       ),
     );
+    setKeyInputs({});
     if (!orderLanded) setOrderDraft(null);
     if (!enableFetchLanded) setEnableFetchDraft(null);
     const rejectedAdv = advPending.filter(
@@ -1943,15 +2002,12 @@ function WebSearchFreeCard({
     // Drop the drafts too: they were edits against a section that no longer
     // exists, and keeping them would re-show the cleared keys as unsaved.
     setKeyDrafts({});
+    setKeyInputs({});
     setOrderDraft(null);
     setEnableFetchDraft(null);
     setAdvDrafts({});
     const after = scope.getSnapshot();
-    const leftover = PROVIDERS.filter((p) => {
-      const value =
-        after.value?.[p.field as keyof NonNullable<Snapshot["value"]>];
-      return typeof value === "string" && value !== "";
-    });
+    const leftover = PROVIDERS.filter((p) => isConfigured(p.field, after));
     if (leftover.length > 0)
       setFailed(
         t("error.clear", {
@@ -2242,7 +2298,7 @@ function WebSearchFreeCard({
     // under the cursor mid-typing. Typing leaves the row in place and its
     // sub-line says where it lands on save.
     const isInChain = (provider: ProviderMeta) =>
-      parseKeys(storedKey(provider.field)).length > 0;
+      storedKeys(provider.field).length > 0;
     const chain = order.map(byKey).filter(isInChain);
     const rest = order.map(byKey).filter((p) => !isInChain(p));
     const showRest = restOpen ?? chain.length === 0;
@@ -2252,10 +2308,8 @@ function WebSearchFreeCard({
     // draggable, because reordering an engine that never gets called is noise.
     const providerRow = (provider: ProviderMeta, position: number | null) => {
       const key = provider.key;
-      const hasKey = isConfigured(provider.field, snapshot, keyDrafts);
-      const keyCount = parseKeys(
-        keyDrafts[provider.field] ?? storedKey(provider.field),
-      ).length;
+      const keyCount = editedKeys(provider.field).length;
+      const hasKey = keyCount > 0;
       const isDragging = dragKey === key;
       const isDropTarget = dropTarget === key;
       const expanded = expandedRows[key] || false;
@@ -2468,29 +2522,18 @@ function WebSearchFreeCard({
                   marginBottom: 2,
                 },
               },
-              React.createElement("textarea", {
-                rows: 2,
-                autoComplete: "off",
-                spellCheck: false,
-                value: keyDrafts[provider.field] ?? storedKey(provider.field),
-                disabled,
+              React.createElement(KeyList, {
+                t,
+                keys: listedKeys(provider.field),
+                input: keyInputs[provider.field] ?? "",
                 placeholder: t(provider.placeholder ?? "row.placeholder"),
-                onChange: (event: any) =>
-                  setKeyDrafts({
-                    ...keyDrafts,
-                    [provider.field]: event.target.value,
-                  }),
-                style: {
-                  ...inputStyle,
-                  width: "100%",
-                  boxSizing: "border-box",
-                  height: "auto",
-                  minHeight: 30,
-                  resize: "vertical",
-                  padding: "8px 12px",
-                  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                  lineHeight: "20px",
-                },
+                isUrl: provider.keysAreUrls === true,
+                disabled,
+                results: keyTests(key),
+                onKeys: (next: string[]) =>
+                  setKeyDrafts((d) => ({ ...d, [provider.field]: next })),
+                onInput: (next: string) =>
+                  setKeyInputs((d) => ({ ...d, [provider.field]: next })),
               }),
               // Actions: test on the left (only once there is a key to test),
               // the signup link pushed to the right.
@@ -2544,58 +2587,16 @@ function WebSearchFreeCard({
                   t(provider.signupLabel ?? "row.signup"),
                 ),
               ),
-              routesOk && keyCount > 0 && (tests[key]?.length ?? 0) > 0
+              typeof tests[key] === "string"
                 ? React.createElement(
                     "div",
                     {
                       style: {
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
-                        padding: "8px 10px",
-                        borderRadius: 8,
-                        background: "var(--dsw-alias-bg-layer-2)",
+                        fontSize: 12,
+                        color: "var(--dsw-alias-label-error)",
                       },
                     },
-                    ...(typeof tests[key] === "string"
-                      ? [
-                          React.createElement(
-                            "div",
-                            {
-                              key: "error",
-                              style: {
-                                fontSize: 12,
-                                color: "var(--dsw-alias-label-error)",
-                              },
-                            },
-                            tests[key] as string,
-                          ),
-                        ]
-                      : (tests[key] as KeyTest[]).map((r, i) =>
-                          React.createElement(
-                            "div",
-                            {
-                              key: i,
-                              style: {
-                                fontSize: 12,
-                                lineHeight: 1.5,
-                                wordBreak: "break-word",
-                                fontFamily:
-                                  "ui-monospace, SFMono-Regular, Menlo, monospace",
-                                color: r.ok
-                                  ? "var(--dsw-alias-label-secondary)"
-                                  : "var(--dsw-alias-label-error)",
-                              },
-                            },
-                            r.ok
-                              ? t("test.ok", {
-                                  key: r.key,
-                                  count: r.results ?? 0,
-                                  ms: r.ms,
-                                })
-                              : t("test.fail", { key: r.key, error: r.error }),
-                          ),
-                        )),
+                    tests[key] as string,
                   )
                 : null,
             )
@@ -3274,6 +3275,7 @@ function WebSearchFreeCard({
             disabled: disabled || !dirty,
             onClick: () => {
               setKeyDrafts({});
+              setKeyInputs({});
               setOrderDraft(null);
               setEnableFetchDraft(null);
               setAdvDrafts({});
@@ -3514,6 +3516,22 @@ const btnOutlineStyle = {
   color: "var(--dsw-alias-label-secondary)",
 };
 
+/** Borderless action inside a list row. */
+const btnTextStyle = {
+  appearance: "none" as const,
+  flex: "none",
+  font: "inherit",
+  fontSize: 12,
+  lineHeight: "20px",
+  padding: "0 4px",
+  border: 0,
+  background: "none",
+  cursor: "pointer",
+  color: "var(--dsw-alias-label-secondary)",
+};
+
+const monoFont = "ui-monospace, SFMono-Regular, Menlo, monospace";
+
 const btnPrimaryStyle = {
   font: "inherit",
   fontSize: 13,
@@ -3531,6 +3549,240 @@ const groupLabelStyle = {
   letterSpacing: ".2px",
   color: "var(--dsw-alias-label-tertiary)",
 };
+
+/**
+ * One engine's keys: a row per key in the order they are tried, and one box
+ * that adds more. Keys are masked until asked for, one at a time.
+ */
+function KeyList({
+  t,
+  keys,
+  input,
+  placeholder,
+  isUrl,
+  disabled,
+  results,
+  onKeys,
+  onInput,
+}: {
+  t: Translate;
+  keys: string[];
+  input: string;
+  placeholder: string;
+  isUrl: boolean;
+  disabled: boolean;
+  /** Test outcomes by raw key. */
+  results: Record<string, KeyTest>;
+  onKeys: (next: string[]) => void;
+  onInput: (next: string) => void;
+}) {
+  const [revealed, setRevealed] = React.useState<string | null>(null);
+  const typed = splitInput(input);
+  const fresh = (list: string[]) => list.filter((key) => !keys.includes(key));
+  const add = (list: string[]) => {
+    const next = fresh(list);
+    if (next.length > 0) onKeys(Array.from(new Set([...keys, ...next])));
+    onInput("");
+  };
+  const canAdd = !disabled && fresh(typed).length > 0;
+
+  const action = (
+    label: string,
+    title: string,
+    off: boolean,
+    onClick: () => void,
+  ) =>
+    React.createElement(
+      "button",
+      {
+        type: "button",
+        title,
+        "aria-label": title,
+        disabled: off,
+        onClick,
+        style: {
+          ...btnTextStyle,
+          ...(off ? { opacity: 0.35, cursor: "default" } : {}),
+        },
+      },
+      label,
+    );
+
+  const row = (key: string, index: number) => {
+    const shown = isUrl || revealed === key;
+    const result = results[key];
+    return React.createElement(
+      "li",
+      {
+        key,
+        style: {
+          padding: "6px 10px",
+          borderTop:
+            index === 0 ? "none" : "1px solid var(--dsw-alias-border-l2)",
+        },
+      },
+      React.createElement(
+        "div",
+        { style: { display: "flex", alignItems: "center", gap: 6 } },
+        keys.length > 1
+          ? React.createElement(
+              "span",
+              {
+                style: {
+                  flex: "none",
+                  width: 16,
+                  fontSize: 11,
+                  color: "var(--dsw-alias-label-tertiary)",
+                },
+              },
+              index + 1,
+            )
+          : null,
+        React.createElement(
+          "span",
+          {
+            style: {
+              flex: 1,
+              minWidth: 0,
+              fontSize: 12,
+              lineHeight: "20px",
+              fontFamily: monoFont,
+              color: "var(--dsw-alias-label-primary)",
+              wordBreak: "break-all",
+            },
+          },
+          shown ? key : maskKey(key),
+        ),
+        isUrl
+          ? null
+          : action(
+              t(shown ? "keys.hide" : "keys.show"),
+              t(shown ? "keys.hide" : "keys.show"),
+              false,
+              () => setRevealed(shown ? null : key),
+            ),
+        keys.length > 1
+          ? action("↑", t("keys.up"), disabled || index === 0, () => {
+              const next = [...keys];
+              next.splice(index - 1, 2, key, keys[index - 1]);
+              onKeys(next);
+            })
+          : null,
+        action(t("keys.remove"), t("keys.remove"), disabled, () =>
+          onKeys(keys.filter((other) => other !== key)),
+        ),
+      ),
+      result
+        ? React.createElement(
+            "div",
+            {
+              style: {
+                fontSize: 11,
+                lineHeight: 1.5,
+                wordBreak: "break-word",
+                paddingLeft: keys.length > 1 ? 22 : 0,
+                color: result.ok
+                  ? "var(--dsw-alias-label-secondary)"
+                  : "var(--dsw-alias-label-error)",
+              },
+            },
+            result.ok
+              ? t("test.ok", { count: result.results ?? 0, ms: result.ms })
+              : t("test.fail", { error: result.error }),
+          )
+        : null,
+    );
+  };
+
+  const hint =
+    typed.length > 0 && fresh(typed).length === 0
+      ? t("keys.duplicate")
+      : keys.length > 1
+        ? t("keys.order")
+        : "";
+
+  return React.createElement(
+    "div",
+    { style: { display: "flex", flexDirection: "column", gap: 8 } },
+    keys.length > 0
+      ? React.createElement(
+          "ul",
+          {
+            style: {
+              listStyle: "none",
+              margin: 0,
+              padding: 0,
+              borderRadius: 8,
+              background: "var(--dsw-alias-bg-layer-2)",
+            },
+          },
+          ...keys.map(row),
+        )
+      : null,
+    React.createElement(
+      "div",
+      { style: { display: "flex", gap: 8 } },
+      React.createElement("input", {
+        type: "text",
+        autoComplete: "off",
+        spellCheck: false,
+        value: input,
+        disabled,
+        placeholder,
+        "aria-label": placeholder,
+        onChange: (event: any) => onInput(event.target.value),
+        onKeyDown: (event: any) => {
+          if (event.key !== "Enter" || event.nativeEvent?.isComposing) return;
+          event.preventDefault();
+          if (canAdd) add(typed);
+        },
+        // A single-line box would glue pasted lines into one broken key, so
+        // several keys at once go straight into the list.
+        onPaste: (event: any) => {
+          const pasted = splitInput(event.clipboardData?.getData("text") ?? "");
+          if (disabled || pasted.length < 2) return;
+          event.preventDefault();
+          add([...typed, ...pasted]);
+        },
+        style: {
+          ...inputStyle,
+          flex: 1,
+          minWidth: 0,
+          boxSizing: "border-box",
+          fontFamily: monoFont,
+          fontSize: 12,
+        },
+      }),
+      React.createElement(
+        "button",
+        {
+          type: "button",
+          disabled: !canAdd,
+          onClick: () => add(typed),
+          style: {
+            ...btnOutlineStyle,
+            flex: "none",
+            ...(canAdd ? {} : { opacity: 0.4, cursor: "default" }),
+          },
+        },
+        t("keys.add"),
+      ),
+    ),
+    hint
+      ? React.createElement(
+          "div",
+          {
+            style: {
+              fontSize: 11,
+              lineHeight: 1.5,
+              color: "var(--dsw-alias-label-tertiary)",
+            },
+          },
+          hint,
+        )
+      : null,
+  );
+}
 
 /** The on/off switch shared by every boolean in this card. */
 function toggleSwitch(on: boolean, disabled: boolean, onClick: () => void) {

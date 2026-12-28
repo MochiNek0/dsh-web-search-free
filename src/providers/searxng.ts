@@ -1,5 +1,5 @@
 import { WebSearchProvider, SearchResult, FetchResult, SearchOptions } from '../types.js';
-import { ProviderError, toSnippet, toPublishedAt } from './fields.js';
+import { ProviderError, assertOk, toSnippet, toPublishedAt } from './fields.js';
 
 /**
  * The search URL for one instance. The "key" field holds instance base URLs,
@@ -49,7 +49,7 @@ export const searxngProvider: WebSearchProvider = {
         403,
       );
     }
-    if (!res.ok) throw new ProviderError(`SearXNG search failed: ${res.status} ${res.statusText}`, res.status);
+    await assertOk(res, 'SearXNG search');
     const data = await res.json();
     const entries: any[] = Array.isArray(data?.results) ? data.results : [];
     const sources = entries

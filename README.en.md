@@ -2,7 +2,7 @@
 
 [中文](https://github.com/MochiNek0/dsh-web-search-free/blob/main/README.md) | English
 
-A free web search / page fetching plugin for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness). It replaces dsh's default `deepseek-official` channel with **multi-engine + automatic fallback**: engines with a key are tried in the order you set, and a failure or exhausted quota moves on to the next. One engine can hold several keys (one per line), rotated in order.
+A free web search / page fetching plugin for [DeepSeek Harness (dsh)](https://github.com/deepseek-ai/deepseek-harness). It replaces dsh's default `deepseek-official` channel with **multi-engine + automatic fallback**: engines with a key are tried in the order you set, and a failure or exhausted quota moves on to the next. One engine can hold several keys: when one fails or runs out of quota, the next is used.
 
 - **No model tokens**: calls each engine's retrieval endpoint directly, no LLM involved.
 - **Takes over on install, falls back on removal**: installed as a dsh bundle layer, no manual profile edits.
@@ -53,7 +53,7 @@ The table order is the default call order: most sustainable free calls first (un
 - **Jina**: `s.jina.ai` charges 10k tokens per search (≈1,000 searches); never resets.
 - **Exa**: the balance never zeroes (≈1,400 basic searches).
 - **TinyFish**: free tier is Search 30 req/min, Fetch 150 URLs/min.
-- **SearXNG**: put instance URLs in the "key" box (e.g. `https://searx.example.com`), one per line. The instance must list `json` in `search.formats` in its `settings.yml`, or it answers 403.
+- **SearXNG**: put instance URLs in the "key" box (e.g. `https://searx.example.com`); several can be added. The instance must list `json` in `search.formats` in its `settings.yml`, or it answers 403.
 - **Baidu Qianfan**: create the key on Baidu AI Cloud's API Key (V2) page; legacy AK/SK pairs do not work. Chinese web only.
 - **Volcengine**: the key comes from "API Key management" in the web-search console; Ark keys do not work. Resets on the 1st; Chinese web only.
 
@@ -105,7 +105,7 @@ There are two closer ways in, both opening the same form:
 - **The "Web Search Free" icon in the sidebar** (≥ 0.2.2-rc.2): the whole form as a page. Hover the row and press the pin to unpin it (for the current run only; it comes back when dsh restarts). To hide it for good, turn off "Show the entry in the sidebar" at the top of the form (below the web_fetch switch) and Save (the `showSidebarPanel: false` config field, stored in the profile's `cordis.patch.yml`); the entry then moves into Settings.
 - **The globe icon in the session header**: opens a "Quick setup" dialog; a dot marks it while no engine is configured. To hide it, turn off "Show the shortcut in the session header" at the bottom of Advanced (this browser only).
 
-1. **Click an engine row** and paste keys (one per line); "Get an API key ↗" links to the signup page.
+1. **Click an engine row** and paste a key, then press Enter to add it. Add as many as you like (pasting several lines works), reorder with `↑`, and show or remove each one separately. "Get an API key ↗" links to the signup page.
 2. **Drag the `⋮⋮` handle** to set the call order: higher rows go first, failing through in order.
 3. The **"Enable web_fetch"** switch at the top: when off, `web_fetch` calls return a clear error.
 4. Click **Save**; it applies from the next search, no restart.
@@ -137,7 +137,7 @@ The "Advanced" section at the bottom is collapsed by default and works untouched
 | Keyless fetch fallback | `keylessJinaFetch`   | On by default: when every keyed fetch fails, use Jina Reader without a key (20 req/min; the URL is sent to Jina)                              |
 | Cache                 | `cacheMinutes`        | 0–60 minutes, default 10; identical requests are served from cache without using quota. 0 turns it off                                        |
 
-Each (engine, key) attempt has its own time limit (10 s search, 20 s fetch). A key that returns 401/402/403/429 or reports exhausted quota moves to the back of the chain for a while (2 minutes for 429, 30 minutes otherwise). When everything fails, the error lists each attempt's reason with keys masked.
+Each (engine, key) attempt has its own time limit (10 s search, 20 s fetch). A key that returns 401/402/403/429 (or Tavily's 432/433) or reports exhausted quota moves to the back of the chain for a while (429 follows `Retry-After` up to 30 minutes, or 2 minutes without one; 30 minutes otherwise). A single page that cannot be fetched never benches the key. When everything fails, the error lists each attempt's reason with keys masked.
 
 Every strategy shares one final pass: HTTP(S) URL validation, normalized de-duplication, blocked-domain filtering, dropping results outside the time range, and truncation to the requested result count. Results keep the engine's (or the merge's) order, except that preferred domains move to the front. Dates are normalized to ISO-8601, with relative strings such as "5 days ago", "3天前" or "昨天" resolved when the response arrives; Baidu timestamps are read as Beijing time.
 
@@ -174,7 +174,7 @@ If the card does not show up (the browser console prints `[web-search-free] no s
     searchStrategy: merge
 ```
 
-Field names follow `Config` in `src/index.ts`: `<engine>ApiKey` (multi-line string for several keys), `enableFetch`, `providerOrder`, plus the fields above. Restart dsh to apply. On dsh ≥ 0.1.7 the card writes this same file, so saving from the card overwrites matching fields.
+Field names follow `Config` in `src/index.ts`: `<engine>ApiKey` (a string for one key, a YAML list for several; the multi-line string used up to 1.11.1 is still read, and becomes a list the next time you save from the card), `enableFetch`, `providerOrder`, plus the fields above. Restart dsh to apply. On dsh ≥ 0.1.7 the card writes this same file, so saving from the card overwrites matching fields.
 
 ### Keys gone after upgrading to dsh 0.1.7
 

@@ -1,5 +1,5 @@
 import { WebSearchProvider, SearchResult, FetchResult, SearchOptions } from '../types.js';
-import { ProviderError, assertOk, freshnessMinutes, isParamRejection, toPublishedAt } from './fields.js';
+import { PageError, ProviderError, assertOk, freshnessMinutes, isParamRejection, toPublishedAt } from './fields.js';
 
 /**
  * Search and Fetch live on *different subdomains* (`api.search.tinyfish.ai` vs
@@ -41,7 +41,7 @@ export const tinyfishProvider: WebSearchProvider = {
     };
     let res = await get(true);
     if ((location || language) && isParamRejection(res)) res = await get(false);
-    assertOk(res, 'TinyFish search');
+    await assertOk(res, 'TinyFish search');
     const data = await res.json();
     const entries: any[] = Array.isArray(data?.results) ? data.results : [];
     if (entries.length === 0) throw new ProviderError('TinyFish search returned no results.');
@@ -81,7 +81,7 @@ export const tinyfishProvider: WebSearchProvider = {
       body: JSON.stringify({ urls: [url], format: 'markdown' }),
       signal,
     });
-    assertOk(res, 'TinyFish fetch');
+    await assertOk(res, 'TinyFish fetch');
     const data = await res.json();
     const first = Array.isArray(data?.results) && data.results.length > 0 ? data.results[0] : null;
     if (first && typeof first.text === 'string' && first.text.length > 0) {
@@ -93,6 +93,6 @@ export const tinyfishProvider: WebSearchProvider = {
     // surface the API's own reason if it gave one, otherwise a generic message.
     const errEntry = Array.isArray(data?.errors) ? data.errors.find((e: any) => e?.url === url) : null;
     const reason = typeof errEntry?.error === 'string' ? `: ${errEntry.error}` : '.';
-    throw new ProviderError(`TinyFish fetch returned no content${reason}`);
+    throw new PageError(`TinyFish fetch returned no content${reason}`);
   },
 };

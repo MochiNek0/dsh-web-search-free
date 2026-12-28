@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { availableProviders } from './providers/index.js'
-import { ProviderError } from './providers/fields.js'
+import { PageError, ProviderError } from './providers/fields.js'
 import { parallelProvider } from './providers/parallel.js'
 import { WebSearchProvider as MyProvider, SearchOptions, SearchResult } from './types.js'
 import { FRESHNESS_MS, finalizeSearch } from './postprocess.js'
@@ -24,21 +24,35 @@ export const inject = ['web']
  */
 export const SETTINGS_NAMESPACE = 'web-search-free'
 
+/**
+ * An engine's stored key(s): a plain string for one, a list for several. Up to
+ * 1.11.1 several keys were one newline-separated string; {@link parseKeyField}
+ * still reads that form.
+ */
+export type KeyField = string | string[]
+
+/** The keys in a stored key field, in order: trimmed, blanks and repeats dropped. */
+export function parseKeyField(raw: unknown): string[] {
+  const items = Array.isArray(raw) ? raw : [raw]
+  const keys = items.flatMap((item) => (typeof item === 'string' ? item.split(/\r?\n/) : []))
+  return [...new Set(keys.map((key) => key.trim()).filter(Boolean))]
+}
+
 export interface Config {
-  jinaApiKey?: string
-  exaApiKey?: string
-  tavilyApiKey?: string
-  firecrawlApiKey?: string
-  braveApiKey?: string
-  anysearchApiKey?: string
-  tinyfishApiKey?: string
-  serpapiApiKey?: string
-  serpingapiApiKey?: string
-  keenableApiKey?: string
-  /** SearXNG instance base URLs, one per line — the "key" of a keyless engine. */
-  searxngApiKey?: string
-  baiduApiKey?: string
-  volcengineApiKey?: string
+  jinaApiKey?: KeyField
+  exaApiKey?: KeyField
+  tavilyApiKey?: KeyField
+  firecrawlApiKey?: KeyField
+  braveApiKey?: KeyField
+  anysearchApiKey?: KeyField
+  tinyfishApiKey?: KeyField
+  serpapiApiKey?: KeyField
+  serpingapiApiKey?: KeyField
+  keenableApiKey?: KeyField
+  /** SearXNG instance base URL(s) — the "key" of a keyless engine. */
+  searxngApiKey?: KeyField
+  baiduApiKey?: KeyField
+  volcengineApiKey?: KeyField
   /**
    * Whether the model may use `web_fetch` at all. Search is always on.
    *
@@ -117,6 +131,9 @@ export const LANGUAGES = ['auto', 'zh-CN', 'zh-TW', 'en', 'ja', 'ko'] as const
 export const FRESHNESS = ['any', 'day', 'week', 'month', 'year'] as const
 export type Freshness = typeof FRESHNESS[number]
 
+/** Schema of a {@link KeyField}. */
+const keyField = () => Schema.union([Schema.string(), Schema.array(Schema.string())])
+
 /**
  * The Config fields, as a factory so two schemas can be derived from one table.
  *
@@ -136,19 +153,19 @@ export type Freshness = typeof FRESHNESS[number]
  *   there would surface `{}` for every field.
  */
 const configFields = () => ({
-  jinaApiKey: Schema.string().description('API key(s) for Jina AI. One key per line for multi-key rotation.'),
-  exaApiKey: Schema.string().description('API key(s) for Exa (Metaphor). One key per line for multi-key rotation.'),
-  tavilyApiKey: Schema.string().description('API key(s) for Tavily. One key per line for multi-key rotation.'),
-  firecrawlApiKey: Schema.string().description('API key(s) for Firecrawl. One key per line for multi-key rotation.'),
-  braveApiKey: Schema.string().description('API key(s) for Brave Search. One key per line for multi-key rotation.'),
-  anysearchApiKey: Schema.string().description('API key(s) for AnySearch. One key per line for multi-key rotation.'),
-  tinyfishApiKey: Schema.string().description('API key(s) for TinyFish. One key per line for multi-key rotation.'),
-  serpapiApiKey: Schema.string().description('API key(s) for SerpApi. One key per line for multi-key rotation.'),
-  serpingapiApiKey: Schema.string().description('API key(s) for Serping API. One key per line for multi-key rotation.'),
-  keenableApiKey: Schema.string().description('API key(s) for Keenable. One key per line for multi-key rotation.'),
-  searxngApiKey: Schema.string().description('SearXNG instance URL(s), e.g. https://searx.example.com. One per line, tried in order. The instance must enable the JSON format.'),
-  baiduApiKey: Schema.string().description('API key(s) for Baidu Qianfan AI Search (Qianfan V2 console). One key per line for multi-key rotation.'),
-  volcengineApiKey: Schema.string().description('API key(s) for Volcengine web search (from the web-search console; Ark keys do not work). One key per line for multi-key rotation.'),
+  jinaApiKey: keyField().description('API key(s) for Jina AI. One key, or a list of keys tried in order.'),
+  exaApiKey: keyField().description('API key(s) for Exa (Metaphor). One key, or a list of keys tried in order.'),
+  tavilyApiKey: keyField().description('API key(s) for Tavily. One key, or a list of keys tried in order.'),
+  firecrawlApiKey: keyField().description('API key(s) for Firecrawl. One key, or a list of keys tried in order.'),
+  braveApiKey: keyField().description('API key(s) for Brave Search. One key, or a list of keys tried in order.'),
+  anysearchApiKey: keyField().description('API key(s) for AnySearch. One key, or a list of keys tried in order.'),
+  tinyfishApiKey: keyField().description('API key(s) for TinyFish. One key, or a list of keys tried in order.'),
+  serpapiApiKey: keyField().description('API key(s) for SerpApi. One key, or a list of keys tried in order.'),
+  serpingapiApiKey: keyField().description('API key(s) for Serping API. One key, or a list of keys tried in order.'),
+  keenableApiKey: keyField().description('API key(s) for Keenable. One key, or a list of keys tried in order.'),
+  searxngApiKey: keyField().description('SearXNG instance URL(s), e.g. https://searx.example.com. One URL, or a list tried in order. The instance must enable the JSON format.'),
+  baiduApiKey: keyField().description('API key(s) for Baidu Qianfan AI Search (Qianfan V2 console). One key, or a list of keys tried in order.'),
+  volcengineApiKey: keyField().description('API key(s) for Volcengine web search (from the web-search console; Ark keys do not work). One key, or a list of keys tried in order.'),
   enableFetch: Schema.boolean().default(true).description('是否允许模型调用 web_fetch（URL 内容抓取）。web_fetch 工具由 dsh 统一挂载，关闭后调用会返回明确的错误提示，而不是从工具表移除；切换即时生效，无需重启。'),
   fetchSource: Schema.union([...FETCH_SOURCES]).default('providers')
     .description('web_fetch 由谁抓取：providers 用填了 Key 的引擎，再按开关决定是否用无 Key Jina，最后退回 dsh 自带的本地抓取；dsh 直接用 dsh 自带的本地抓取（免费，不经第三方，但不渲染 JS）。'),
@@ -400,7 +417,8 @@ const COOLDOWN_MS = {
   rate: 2 * 60_000,
 } as const
 
-const QUOTA_MESSAGE = /quota|credits?\b|run out of|insufficient|balance|exceeded/i
+const QUOTA_MESSAGE = /quota|credits?\b|run out of|insufficient|balance|(?:usage|plan|monthly|daily|search(?:es)?) limit/i
+const RATE_MESSAGE = /(?:rate|request)[\s_-]?limit|too many requests/i
 
 /**
  * Decide how long a failure benches its key, or `undefined` for a transient
@@ -416,18 +434,38 @@ const QUOTA_MESSAGE = /quota|credits?\b|run out of|insufficient|balance|exceeded
  * for hours.
  */
 function cooldownFor(err: unknown, kind: 'search' | 'fetch'): number | undefined {
+  if (err instanceof PageError) return undefined
   const status = err instanceof ProviderError ? err.status : undefined
   if (status === 401 || (status === 403 && kind === 'search')) return COOLDOWN_MS.auth
-  if (status === 402) return COOLDOWN_MS.quota
+  // 432 / 433 are Tavily's own: key or plan limit, and pay-as-you-go limit.
+  if (status === 402 || status === 432 || status === 433) return COOLDOWN_MS.quota
   if (status === 429) {
     const retryAfter = err instanceof ProviderError ? err.retryAfterMs : undefined
     if (retryAfter !== undefined) return Math.min(retryAfter, COOLDOWN_MS.quota)
     return QUOTA_MESSAGE.test(String((err as Error).message)) ? COOLDOWN_MS.quota : COOLDOWN_MS.rate
   }
   // Envelope-style errors (AnySearch `code`, SerpApi `error`) arrive on a 200.
-  if (status === undefined && err instanceof ProviderError && QUOTA_MESSAGE.test(err.message)) return COOLDOWN_MS.quota
+  if (status === undefined && err instanceof ProviderError) {
+    if (QUOTA_MESSAGE.test(err.message)) return COOLDOWN_MS.quota
+    if (RATE_MESSAGE.test(err.message)) return COOLDOWN_MS.rate
+  }
   return undefined
 }
+
+/**
+ * An attempt's failure as one line for logs, stats and the card. Adds the
+ * network cause Node hides behind a bare "fetch failed" (ENOTFOUND,
+ * ECONNREFUSED…), and masks the key in case the API echoed it back.
+ */
+function describeError(err: any, key: string): string {
+  const message = String(err?.message ?? err)
+  const cause = err?.cause?.code ?? err?.cause?.message
+  const full = cause && !message.includes(String(cause)) ? `${message} (${cause})` : message
+  return key ? full.replaceAll(key, maskKey(key)) : full
+}
+
+/** An engine's direct answer with no links behind it. */
+const isAnswerOnly = (result: unknown) => (result as SearchResult | undefined)?.sources?.length === 0
 
 /** A cooldown for a log line. Sub-minute benches read in seconds, not as `0 min`. */
 function formatCooldown(ms: number): string {
@@ -436,14 +474,16 @@ function formatCooldown(ms: number): string {
 
 /**
  * A signal that fires when the caller's does or after `ms`, whichever is
- * first. Hand-rolled rather than `AbortSignal.any` so the plugin still loads
+ * first; without `ms`, only when the caller's does or on `abort`. Hand-rolled rather than `AbortSignal.any` so the plugin still loads
  * on the Node 18 floor its typings target. `abort` cancels it early (a won
  * race cancelling its losers). Call `dispose` when the attempt settles so the
  * timer and listener do not outlive it.
  */
-function attemptSignal(parent: AbortSignal | undefined, ms: number, label: string) {
+function attemptSignal(parent: AbortSignal | undefined, ms: number | undefined, label: string) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(new ProviderError(`${label} timed out after ${ms}ms`)), ms)
+  const timer = ms === undefined
+    ? undefined
+    : setTimeout(() => controller.abort(new ProviderError(`${label} timed out after ${ms}ms`)), ms)
   const onAbort = () => controller.abort(parent?.reason)
   if (parent?.aborted) onAbort()
   else parent?.addEventListener('abort', onAbort, { once: true })
@@ -605,13 +645,8 @@ export function apply(ctx: Context, config: RawConfig) {
       if (capability === 'fetch' && provider.supportsFetch === false) continue
 
       const configKey = `${name}ApiKey` as keyof Config
-      const raw = current[configKey]
-      if (typeof raw === 'string' && raw.trim() !== '') {
-        // A key field may hold several keys, one per line. Empty lines and
-        // surrounding whitespace are stripped; rotation tries them in order.
-        const keys = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-        if (keys.length > 0) activeProviders.push({ provider, keys })
-      }
+      const keys = parseKeyField(current[configKey])
+      if (keys.length > 0) activeProviders.push({ provider, keys })
     }
     return activeProviders
   }
@@ -691,7 +726,8 @@ export function apply(ctx: Context, config: RawConfig) {
       return result
     } catch (err: any) {
       if (signal?.aborted) throw err
-      usage.record(provider.name, key, kind, Date.now() - started, String(err?.message))
+      const described = describeError(err, key)
+      usage.record(provider.name, key, kind, Date.now() - started, described)
       const cooldown = cooldownFor(err, kind)
       if (cooldown !== undefined) {
         // Never shorten a bench a concurrent failure asked for more of.
@@ -699,7 +735,7 @@ export function apply(ctx: Context, config: RawConfig) {
         benches.set(benchKey, { setAt: now, until: Math.max(benchedUntil(benchKey), now + cooldown) })
       }
       const benchNote = cooldown !== undefined ? ` Benched for ${formatCooldown(cooldown)}.` : ''
-      const reason = String(err?.message).replace(/\.$/, '')
+      const reason = described.replace(/\.$/, '')
       logger.warn?.(`${who} ${kind} failed: ${reason}.${benchNote}`)
       trail?.push(`${provider.name} (${key ? maskKey(key) : 'keyless'}): ${reason}`)
       throw err
@@ -736,7 +772,8 @@ export function apply(ctx: Context, config: RawConfig) {
         continue
       }
       if (!weak?.(result)) return result
-      fallback ??= result
+      // The first weak result wins, but links beat a bare answer.
+      if (fallback === undefined || (isAnswerOnly(fallback) && !isAnswerOnly(result))) fallback = result
       logger.warn?.(`Provider ${a.provider.name} ${kind} returned a suspiciously short result. Trying next key/provider...`)
     }
     if (fallback !== undefined) return fallback
@@ -767,7 +804,9 @@ export function apply(ctx: Context, config: RawConfig) {
     }
     // A child of the caller's signal: aborting it cancels a race's losers
     // without touching the caller, and a caller abort still reaches them all.
-    const group = attemptSignal(signal, ATTEMPT_TIMEOUT_MS.search, 'parallel search')
+    // It has no timeout of its own: each lead has one, and a group timer would
+    // fire first and pass a hung engine off as a silent cancellation.
+    const group = attemptSignal(signal, undefined, 'parallel search')
     type Settled = { status: 'fulfilled'; value: SearchResult } | { status: 'rejected'; error: unknown }
     const runs = leads.map((a): Promise<Settled> =>
       tryAttempt('search', a, group.signal, attempt, trail).then(
@@ -933,8 +972,11 @@ export function apply(ctx: Context, config: RawConfig) {
       // `fallback` that must hand over to the next engine.
       const attempt = async (provider: MyProvider, key: string, scoped: AbortSignal): Promise<SearchResult> => {
         const result = await provider.search(request.query, key, scoped, options)
-        const sources = (result.sources ?? []).filter((s) => !matchesDomain(s.url, blocked))
-        if (sources.length === 0) {
+        const found = result.sources ?? []
+        const sources = found.filter((s) => !matchesDomain(s.url, blocked))
+        // A direct answer with no links (SerpApi's answer box) is still an answer.
+        const answerOnly = found.length === 0 && !!result.content?.trim()
+        if (sources.length === 0 && !answerOnly) {
           throw new ProviderError(`${provider.name} search returned no results outside the blocked domains.`)
         }
         return { ...result, sources }
@@ -1077,8 +1119,9 @@ export function apply(ctx: Context, config: RawConfig) {
         }
       }
       // A weak result is the chain's last resort, not a good copy: leave it
-      // out so the next fetch of this URL tries again.
-      if (!weak(result)) fetchCache.set(request.url, result, cacheTtl(current))
+      // out so the next fetch of this URL tries again. A hit is not stored
+      // again either, or a page read often enough would never expire.
+      if (!hit && !weak(result)) fetchCache.set(request.url, result, cacheTtl(current))
       // Propagate the provider-reported truncation instead of a hardcoded
       // false: the official `dsh-tool-web` seam ORs this with its own
       // `fetchMaxOutputChars` cap and any source-character cut, so the
@@ -1152,7 +1195,7 @@ export function apply(ctx: Context, config: RawConfig) {
         )
         return { key: maskKey(key), ok: true, ms: Date.now() - started, results: result.sources?.length ?? 0 }
       } catch (err: any) {
-        return { key: maskKey(key), ok: false, ms: Date.now() - started, error: String(err?.message ?? err) }
+        return { key: maskKey(key), ok: false, ms: Date.now() - started, error: describeError(err, key) }
       }
     }))
     return jsonResponse(200, { engine, results })

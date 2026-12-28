@@ -1,5 +1,5 @@
 import { WebSearchProvider, SearchResult, FetchResult, SearchOptions } from '../types.js';
-import { ProviderError, SNIPPET_MAX_CHARS, clampCount, freshnessSince, toSnippet, toPublishedAt } from './fields.js';
+import { PageError, ProviderError, SNIPPET_MAX_CHARS, assertOk, clampCount, freshnessSince, toSnippet, toPublishedAt } from './fields.js';
 
 /** Sent with every request so Keenable can tell this plugin's traffic apart. */
 const APP_TITLE = 'dsh-web-search-free';
@@ -13,22 +13,6 @@ const FETCH_MAX_CHARACTERS = 200000;
 
 /** `{ [name]: value }` when the value is set, `{}` otherwise — for spreading into a request body. */
 const optional = (name: string, value: unknown) => (value === undefined ? {} : { [name]: value });
-
-/**
- * Keenable errors are `{ error, message, code, retryable }` with a matching
- * HTTP status (401 invalid key, 402 out of funds, 429 rate limited). Put the
- * message in the log line when the body is parsable.
- */
-async function failure(res: Response, label: string): Promise<ProviderError> {
-  let detail = '';
-  try {
-    const body = await res.json();
-    if (typeof body?.message === 'string' && body.message.length > 0) detail = `: ${body.message}`;
-  } catch {
-    // non-JSON error body; the status line is enough
-  }
-  return new ProviderError(`${label} failed: ${res.status} ${res.statusText}${detail}`, res.status);
-}
 
 export const keenableProvider: WebSearchProvider = {
   name: 'keenable',
@@ -60,7 +44,7 @@ export const keenableProvider: WebSearchProvider = {
       }),
       signal,
     });
-    if (!res.ok) throw await failure(res, 'Keenable search');
+    await assertOk(res, 'Keenable search');
     const data = await res.json();
     const entries: any[] = Array.isArray(data?.results) ? data.results : [];
 
@@ -97,13 +81,13 @@ export const keenableProvider: WebSearchProvider = {
       body: JSON.stringify({ urls: [url], content: { max_chars: FETCH_MAX_CHARACTERS } }),
       signal,
     });
-    if (!res.ok) throw await failure(res, 'Keenable fetch');
+    await assertOk(res, 'Keenable fetch');
     const data = await res.json();
     const page = data?.results?.[0];
     if (page?.error) {
       const message = typeof page.error.message === 'string' ? page.error.message : 'page could not be read';
       const status = typeof page.error.status === 'number' ? page.error.status : undefined;
-      throw new ProviderError(`Keenable fetch failed for this URL: ${message}`, status);
+      throw new PageError(`Keenable fetch failed for this URL: ${message}`, status);
     }
     const content: unknown = page?.content;
     if (typeof content !== 'string' || content.trim() === '') {

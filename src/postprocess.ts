@@ -30,19 +30,55 @@ for (const word of ['的', '了', '和', '是', '在', '与', '及', '或', '如
   STOP_WORDS.add(word);
 }
 
+/** Scripts written without spaces between words. */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
+
+/** Built on first use; `null` on a runtime without `Intl.Segmenter`. */
+let segmenter: Intl.Segmenter | null | undefined
+
+/** Split a Chinese or Japanese phrase into words; anything else is one term already. */
+function splitWords(term: string): string[] {
+  if (!UNSPACED.test(term)) return [term]
+  if (segmenter === undefined) {
+    segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh', { granularity: 'word' }) : null
+  }
+  return segmenter ? [...segmenter.segment(term)].filter((s) => s.isWordLike).map((s) => s.segment) : [term]
+}
+
 function queryTerms(query: string): string[] {
   return [...new Set(
     query.toLowerCase()
       .replace(/site:\S+|filetype:\S+/g, ' ')
       .split(/[^\p{L}\p{N}_+.#-]+/u)
-      .filter((term) => term.length > 1 && !STOP_WORDS.has(term))
-      .slice(0, 12),
-  )]
+      .flatMap(splitWords)
+      .filter((term) => term.length > 1 && !STOP_WORDS.has(term)),
+  )].slice(0, 16)
 }
 
 /**
- * Cut a snippet to `max` characters, centred a little before the first query
- * term so the part that made the engine return this page survives the cut.
+ * Where to centre the excerpt: the term occurrence whose following `span`
+ * characters contain the most distinct query terms, earliest on a tie. The
+ * first hit alone is often a generic word far from the relevant passage.
+ */
+function bestMatch(lower: string, terms: readonly string[], span: number): number {
+  const hits: { at: number; term: string }[] = []
+  for (const term of terms) {
+    for (let at = lower.indexOf(term); at >= 0; at = lower.indexOf(term, at + term.length)) hits.push({ at, term })
+  }
+  hits.sort((a, b) => a.at - b.at)
+  let best = -1
+  let bestCount = 0
+  for (let i = 0; i < hits.length; i++) {
+    const seen = new Set<string>()
+    for (let j = i; j < hits.length && hits[j].at + hits[j].term.length <= hits[i].at + span; j++) seen.add(hits[j].term)
+    if (seen.size > bestCount) [best, bestCount] = [hits[i].at, seen.size]
+  }
+  return best
+}
+
+/**
+ * Cut a snippet to `max` characters, starting a little before the densest
+ * cluster of query terms so the part that made the engine return this page survives the cut.
  */
 export function excerptAroundQuery(content: unknown, query: string, max: number): string | undefined {
   if (typeof content !== 'string' || content.trim() === '') return undefined
@@ -51,12 +87,7 @@ export function excerptAroundQuery(content: unknown, query: string, max: number)
   const text = content.replace(/\s+/g, ' ').trim()
   if (text.length <= max) return text
 
-  const lower = text.toLowerCase()
-  let at = -1
-  for (const term of queryTerms(query)) {
-    const found = lower.indexOf(term)
-    if (found >= 0 && (at < 0 || found < at)) at = found
-  }
+  const at = bestMatch(text.toLowerCase(), queryTerms(query), Math.floor(max * 0.7))
   const start = Math.max(0, at < 0 ? 0 : at - Math.floor(max * 0.3))
   const end = Math.min(text.length, start + max)
   return `${start > 0 ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`

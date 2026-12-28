@@ -1,5 +1,5 @@
 import { WebSearchProvider, SearchResult, FetchResult, SearchOptions } from '../types.js';
-import { ProviderError, clampCount, googleCountry, googleLanguage, googleTbs, toPublishedAt } from './fields.js';
+import { ProviderError, assertOk, clampCount, googleCountry, googleLanguage, googleTbs, toPublishedAt } from './fields.js';
 
 /** `{ [name]: value }` when the value is set, `{}` otherwise — for spreading into a request body. */
 const optional = (name: string, value: unknown) => (value === undefined ? {} : { [name]: value });
@@ -43,20 +43,8 @@ export const serpingapiProvider: WebSearchProvider = {
       }),
       signal,
     });
-    if (!res.ok) {
-      // The JSON error body names the cause (`quota_exceeded`, `invalid_api_key`);
-      // include it in the log line when the body is parsable.
-      let detail = '';
-      try {
-        const body = await res.json();
-        if (typeof body?.error?.message === 'string' && body.error.message.length > 0) {
-          detail = `: ${body.error.message}`;
-        }
-      } catch {
-        // non-JSON error body; the status line is enough
-      }
-      throw new ProviderError(`Serping API search failed: ${res.status} ${res.statusText}${detail}`, res.status);
-    }
+    // The JSON error body names the cause (`quota_exceeded`, `invalid_api_key`).
+    await assertOk(res, 'Serping API search');
     const data = await res.json();
     const entries: any[] = Array.isArray(data?.organic) ? data.organic : [];
     if (entries.length === 0) throw new ProviderError('Serping API search returned no results.');

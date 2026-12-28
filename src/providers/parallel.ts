@@ -1,5 +1,5 @@
 import type { WebSearchProvider } from '../types.js';
-import { ProviderError, toPublishedAt, toSnippet } from './fields.js';
+import { ProviderError, retryAfterMs, toPublishedAt, toSnippet } from './fields.js';
 
 const ENDPOINT = 'https://mcp.parallel.ai/mcp?tools=web_search';
 const USER_AGENT = 'dsh-web-search-free (+https://github.com/MochiNek0/dsh-web-search-free)';
@@ -43,13 +43,6 @@ function rpcResponse(text: string, eventStream: boolean, id: number) {
 
 function isEventStream(response: Response): boolean {
   return response.headers.get('content-type')?.includes('text/event-stream') === true;
-}
-
-function retryAfterMs(response: Response): number | undefined {
-  const header = response.headers.get('retry-after')?.trim();
-  if (!header) return undefined;
-  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
-  return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
 }
 
 /** A body nobody is going to read; dropping it must not hide the status. */

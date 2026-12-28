@@ -1,5 +1,5 @@
 import { WebSearchProvider, SearchResult, FetchResult, SearchOptions } from '../types.js';
-import { ProviderError, assertOk, clampCount, isParamRejection, toSnippet, toPublishedAt } from './fields.js';
+import { PageError, ProviderError, assertOk, clampCount, isParamRejection, toSnippet, toPublishedAt } from './fields.js';
 
 /**
  * Tavily's `country` takes a lower-case English country name, not an ISO code,
@@ -27,10 +27,8 @@ export const tavilyProvider: WebSearchProvider = {
     const post = (withCountry: boolean) =>
       fetch('https://api.tavily.com/search', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_key: apiKey,
-          query: query,
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+        body: JSON.stringify({          query: query,
           search_depth: options?.searchDepth === 'advanced' ? 'advanced' : 'basic',
           include_answer: true,
           ...(maxResults !== undefined ? { max_results: maxResults } : {}),
@@ -44,7 +42,7 @@ export const tavilyProvider: WebSearchProvider = {
     // The country enum is documented only in part; a name it does not know
     // must cost the region, not the whole search.
     if (country && isParamRejection(res)) res = await post(false);
-    assertOk(res, 'Tavily search');
+    await assertOk(res, 'Tavily search');
     const data = await res.json();
     const entries: any[] = Array.isArray(data?.results) ? data.results : [];
     if (entries.length === 0) throw new ProviderError('Tavily search returned no results.');
@@ -68,21 +66,19 @@ export const tavilyProvider: WebSearchProvider = {
   async fetch(url: string, apiKey: string, signal?: AbortSignal): Promise<FetchResult> {
     const res = await fetch('https://api.tavily.com/extract', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        api_key: apiKey,
-        urls: [url],
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
+      body: JSON.stringify({        urls: [url],
       }),
       signal,
     });
-    assertOk(res, 'Tavily extract');
+    await assertOk(res, 'Tavily extract');
     const data = await res.json();
     const content = data?.results?.[0]?.raw_content;
     if (typeof content !== 'string' || content.trim() === '') {
       // A URL Tavily could not extract lands in `failed_results`, not as an
       // HTTP error — surface its reason so the next engine gets a turn.
       const reason = data?.failed_results?.[0]?.error;
-      throw new ProviderError(`Tavily extract returned no content${typeof reason === 'string' ? `: ${reason}` : '.'}`);
+      throw new PageError(`Tavily extract returned no content${typeof reason === 'string' ? `: ${reason}` : '.'}`);
     }
     // Tavily's /extract endpoint returns the full decoded `raw_content` with
     // no documented size cap, so there is no provider-side truncation to

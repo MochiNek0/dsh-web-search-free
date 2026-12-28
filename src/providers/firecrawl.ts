@@ -1,5 +1,5 @@
 import { WebSearchProvider, SearchResult, FetchResult, SearchOptions } from '../types.js';
-import { ProviderError, assertOk, clampCount, googleTbs, toSnippet } from './fields.js';
+import { PageError, ProviderError, assertOk, clampCount, googleTbs, toSnippet } from './fields.js';
 
 export const firecrawlProvider: WebSearchProvider = {
   name: 'firecrawl',
@@ -25,7 +25,7 @@ export const firecrawlProvider: WebSearchProvider = {
       }),
       signal,
     });
-    assertOk(res, 'Firecrawl search');
+    await assertOk(res, 'Firecrawl search');
     const data = await res.json();
     // v2 groups results by source type (`data.web`, `data.news`, ...). This
     // search requests only `web`, so that is the array to flatten.
@@ -59,7 +59,7 @@ export const firecrawlProvider: WebSearchProvider = {
       }),
       signal,
     });
-    assertOk(res, 'Firecrawl fetch');
+    await assertOk(res, 'Firecrawl fetch');
     const data = await res.json();
     const markdown: unknown = data?.data?.markdown;
     if (data.success && typeof markdown === 'string' && markdown.trim() !== '') {
@@ -74,6 +74,6 @@ export const firecrawlProvider: WebSearchProvider = {
         truncated: warning.trim().length > 0,
       };
     }
-    throw new ProviderError(`Firecrawl fetch returned no content${typeof data?.error === 'string' ? `: ${data.error}` : '.'}`);
+    throw new PageError(`Firecrawl fetch returned no content${typeof data?.error === 'string' ? `: ${data.error}` : '.'}`);
   }
 };

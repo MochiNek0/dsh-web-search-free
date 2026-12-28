@@ -53,7 +53,7 @@ export const volcengineProvider: WebSearchProvider = {
       }),
       signal,
     });
-    assertOk(res, 'Volcengine search');
+    await assertOk(res, 'Volcengine search');
     const data = await res.json();
     const error = data?.ResponseMetadata?.Error;
     if (error && (error.Code || error.CodeN || error.Message)) {

@@ -157,7 +157,7 @@ for (const searchStrategy of strategies) {
 test('unusable results give the rest of the configured chain a chance in merge mode', async (t) => {
   const hosts = mockFetch(t, (host, init) => {
     if (host === tavilyHost) {
-      const { api_key: key } = JSON.parse(init.body)
+      const key = init.headers.Authorization.replace('Bearer ', '')
       return Response.json({ results: key === 'second'
         ? hits('primary.example')
         : hits('invalid.example').map((source) => ({ ...source, url: source.url.replace('https:', 'ftp:') })) })

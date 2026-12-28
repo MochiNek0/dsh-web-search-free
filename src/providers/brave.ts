@@ -40,7 +40,7 @@ export const braveProvider: WebSearchProvider = {
       },
       signal,
     });
-    assertOk(res, 'Brave search');
+    await assertOk(res, 'Brave search');
     const data = await res.json();
     if (data.web && data.web.results && data.web.results.length > 0) {
       return {

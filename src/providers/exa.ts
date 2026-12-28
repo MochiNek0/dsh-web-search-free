@@ -38,7 +38,7 @@ export const exaProvider: WebSearchProvider = {
       }),
       signal,
     });
-    assertOk(res, 'Exa search');
+    await assertOk(res, 'Exa search');
     const data = await res.json();
     if (data.results && data.results.length > 0) {
       return {
@@ -74,7 +74,7 @@ export const exaProvider: WebSearchProvider = {
       }),
       signal,
     });
-    assertOk(res, 'Exa fetch');
+    await assertOk(res, 'Exa fetch');
     const data = await res.json();
     const text: unknown = data?.results?.[0]?.text;
     if (typeof text !== 'string' || text.trim() === '') {

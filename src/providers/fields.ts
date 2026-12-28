@@ -10,9 +10,49 @@ export class ProviderError extends Error {
   }
 }
 
-/** Throw a {@link ProviderError} for a non-2xx response, labelled with the operation. */
-export function assertOk(res: Response, label: string): void {
-  if (!res.ok) throw new ProviderError(`${label} failed: ${res.status} ${res.statusText}`, res.status);
+/**
+ * The engine answered, but could not read this one URL (target site down, login
+ * wall, render timeout). Says nothing about the key, so it never benches it —
+ * whatever words or status the engine relays from the target site.
+ */
+export class PageError extends ProviderError {}
+
+/** `Retry-After` as a delay in ms, from either its seconds or its date form. */
+export function retryAfterMs(res: Response): number | undefined {
+  const header = res.headers.get('retry-after')?.trim();
+  if (!header) return undefined;
+  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
+}
+
+/** Longest excerpt of an API's own error text that goes into a message. */
+const ERROR_DETAIL_CHARS = 200;
+
+/** The API's own explanation from an error body, under the names the engines use for it. */
+async function errorDetail(res: Response): Promise<string | undefined> {
+  let body: any;
+  try {
+    body = JSON.parse(await res.text());
+  } catch {
+    // Unreadable or not JSON (an HTML error page): the status line is enough.
+    return undefined;
+  }
+  const candidates = [
+    body?.message, body?.error?.message, body?.detail?.error, body?.error?.detail,
+    body?.error, body?.detail, body?.error_msg, body?.readableMessage,
+  ];
+  return toSnippet(candidates.find((c) => typeof c === 'string' && c.trim() !== ''), ERROR_DETAIL_CHARS);
+}
+
+/**
+ * Throw a {@link ProviderError} for a non-2xx response, labelled with the
+ * operation and carrying the API's own reason and `Retry-After` when given.
+ */
+export async function assertOk(res: Response, label: string): Promise<void> {
+  if (res.ok) return;
+  const status = [res.status, res.statusText].filter(Boolean).join(' ');
+  const detail = await errorDetail(res);
+  throw new ProviderError(`${label} failed: ${status}${detail ? `: ${detail}` : ''}`, res.status, retryAfterMs(res));
 }
 
 /**

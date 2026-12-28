@@ -36,7 +36,7 @@ export const serpapiProvider: WebSearchProvider = {
     // own Light Fast workaround was capped), so it is not set. The default page
     // size is what Google returns, which is enough for a search.
     const res = await fetch(url, { method: 'GET', signal });
-    assertOk(res, 'SerpApi search');
+    await assertOk(res, 'SerpApi search');
     const data = await res.json();
     // A top-level `error` string can appear even on 200; SerpApi's async path
     // also reports status through `search_metadata.status`.
