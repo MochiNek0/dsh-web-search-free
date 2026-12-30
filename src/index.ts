@@ -719,6 +719,8 @@ export function apply(ctx: Context, config: RawConfig) {
     const started = Date.now()
     try {
       const result = await attempt(provider, key, scoped.signal)
+      // A provider can still resolve after cancellation. Don't count it as a success or clear a bench.
+      scoped.signal.throwIfAborted()
       // This success says the key worked, as of when the attempt started. A
       // bench imposed since then came from a newer failure and stands.
       if ((benches.get(benchKey)?.setAt ?? 0) <= started) benches.delete(benchKey)
@@ -919,7 +921,8 @@ export function apply(ctx: Context, config: RawConfig) {
   ctx.effect(() => ctx.web?.registerSearchProvider({
     id: 'web-search-free',
     available: () => getActiveProviders('search').length > 0 || resolved().keylessParallelSearch === true,
-    async search(request: any, signal: any) {
+    async search(request: any, signal?: AbortSignal) {
+      signal?.throwIfAborted()
       const current = resolved()
       const attempts = orderedAttempts('search')
       const parallelEnabled = current.keylessParallelSearch === true
@@ -1044,6 +1047,8 @@ export function apply(ctx: Context, config: RawConfig) {
           }
         }
       }
+      // The caller may have cancelled between the last attempt and this continuation.
+      signal?.throwIfAborted()
       const answer = { content: finalized.content ?? '', sources: finalized.sources ?? [] }
       if (cacheable) searchCache.set(cacheKey, answer, cacheTtl(current))
       return { ...answer, sources: [...answer.sources], truncated: false }
@@ -1083,7 +1088,8 @@ export function apply(ctx: Context, config: RawConfig) {
         keylessFetchAttempt(current).length > 0 ||
         dshFetchProvider() !== undefined
     },
-    async fetch(request: any, signal: any) {
+    async fetch(request: any, signal?: AbortSignal) {
+      signal?.throwIfAborted()
       const current = resolved()
       const local = dshFetchProvider()
       // Passed through untouched, so dsh's own WebError codes
@@ -1118,6 +1124,7 @@ export function apply(ctx: Context, config: RawConfig) {
           throw new Error(`${String(err?.message).replace(/\.$/, '')}; dsh local fetch: ${String(localErr?.message)}`)
         }
       }
+      signal?.throwIfAborted()
       // A weak result is the chain's last resort, not a good copy: leave it
       // out so the next fetch of this URL tries again. A hit is not stored
       // again either, or a page read often enough would never expire.

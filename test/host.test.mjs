@@ -31,7 +31,11 @@ function setup(t, respond, config) {
     },
   }, { keylessJinaFetch: false, cacheMinutes: 0, ...config })
   const stats = async () => (await routes['/api/web-search-free/stats'].fetch()).json()
-  return { calls, warnings, stats, search: (r) => search.search({ query: 'q', ...r }), fetch: () => fetcher.fetch({ url: 'https://a.example' }) }
+  return {
+    calls, warnings, stats,
+    search: (r, signal) => search.search({ query: 'q', ...r }, signal),
+    fetch: (signal) => fetcher.fetch({ url: 'https://a.example' }, signal),
+  }
 }
 
 const hits = (count) => Array.from({ length: count }, (_, i) => ({ title: 't', url: `https://a.example/${i}`, content: 'text' }))
@@ -68,6 +72,29 @@ for (const searchStrategy of ['fallback', 'race', 'merge']) {
     await failed
     assert.equal(h.warnings.length, 2)
     assert.deepEqual((await h.stats()).rows.map((row) => row.search.failed), [1, 1])
+  })
+}
+
+for (const kind of ['search', 'fetch']) {
+  test(`${kind}: a cancelled request neither fills nor hits the cache`, async (t) => {
+    // The stub still answers after cancellation, as a provider finishing a response can.
+    const results = kind === 'search' ? hits(3) : [{ raw_content: 'x'.repeat(300) }]
+    const h = setup(t, () => Response.json({ results }), { tavilyApiKey: KEY, cacheMinutes: 1 })
+    const request = (signal) => kind === 'search' ? h.search({}, signal) : h.fetch(signal)
+    const controller = new AbortController()
+    const reason = new Error('cancelled by caller')
+    const pending = request(controller.signal)
+    assert.equal(h.calls.length, 1)
+    controller.abort(reason)
+    await assert.rejects(pending, (error) => error === reason)
+    assert.equal((await h.stats()).rows[0][kind].calls, 0)
+
+    await request()
+    assert.equal(h.calls.length, 2)
+    await assert.rejects(request(controller.signal), (error) => error === reason)
+    assert.equal((await h.stats()).cacheHits[kind], 0)
+    await request()
+    assert.equal(h.calls.length, 2)
   })
 }
 
